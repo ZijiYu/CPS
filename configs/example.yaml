@@ -1,0 +1,26 @@
+# Merge this block into ~/.cli-proxy-api/config.yaml for VibeProxy.
+# Replace data_dir with an ABSOLUTE, writable path on your machine.
+# These rates are examples for a local API-equivalent accounting convention,
+# not an assertion of current provider prices or subscription capacity.
+plugins:
+  enabled: true
+  dir: "/ABSOLUTE/PATH/TO/plugins"
+  configs:
+    claude-weekly-share:
+      enabled: true
+      priority: 100
+      data_dir: "/ABSOLUTE/PATH/TO/cps-data"
+      poll_interval: "5m"
+      max_quota_age: "15m"
+      request_reserve_usd: 0.50
+      max_inflight_per_account: 1
+      prices:
+        "claude-sonnet-4-6*":
+          input: 3.00
+          output: 15.00
+          cache_read: 0.30
+          cache_write: 6.00
+# Every discovered account starts with zero calibrated capacity and is blocked.
+# Set each account's capacity in the plugin dashboard after agreeing a budget.
+# Example: calibrated capacity $100 -> personal local budget $10 each provider week.
+# Do not confuse API-equivalent USD with your subscription price or official quota.

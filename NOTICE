@@ -1,0 +1,14 @@
+Claude Weekly Share is an independent CLIProxyAPI plugin.
+
+The C ABI layout and export pattern follow the MIT-licensed native plugin
+examples in router-for-me/CLIProxyAPI, pinned at v8.1.7:
+https://github.com/router-for-me/CLIProxyAPI/tree/v8.1.7/examples/plugin
+CLIProxyAPI SDK dependency and examples retain their upstream copyright:
+Copyright (c) 2025-2005.9 Luis Pater
+Copyright (c) 2025.9-present Router-For.ME
+See the upstream MIT license at:
+https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.7/LICENSE
+
+Full licenses for the compiled dependencies and Go runtime are included in
+THIRD_PARTY_LICENSES.txt.
+The project is not affiliated with Anthropic or the VibeProxy maintainers.

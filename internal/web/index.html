@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>CPS · Claude 周份额</title><link rel="stylesheet" href="style.css"><script src="app.js" defer></script></head>
+<body>
+<header class="top"><a class="brand" href="https://github.com/ZijiYu/CPS" target="_blank" rel="noopener noreferrer"><span class="logo">C</span><span>CPS <small>CLAUDE WEEKLY SHARE</small></span></a><span class="local">本地独立账本</span></header>
+<main>
+  <section class="hero"><div><span class="eyebrow">每账户 · 每周 · 个人份额</span><h1>把自己的用量，记清楚。</h1><p>本地达限后切换账户，确认上游周重置后自动恢复。</p></div><div class="share"><strong>10<span>%</span></strong><span>校准周容量的个人上限</span></div></section>
+  <div class="notice"><strong>计量口径：API 等价预算估算</strong><span>Claude 没有提供本代理独立的周额度百分比。输入的校准周容量用于计算本地预算，不是官方订阅总容量。真实周额度 10% 无法保证。</span></div>
+  <section id="login" class="login"><form id="connect-form"><label for="management-key">CPA 管理密钥</label><div class="inline"><input id="management-key" type="password" required autocomplete="off" placeholder="与 CPAMC 相同的管理密钥"><button class="primary" type="submit">连接管理后台</button></div><p class="muted">仅保存在当前页面内存中；刷新页面后需重新输入。</p></form></section>
+  <section id="dashboard" hidden>
+    <div class="toolbar"><div><h2>账户与本周份额</h2><p id="summary" class="muted"></p></div><div class="actions"><button id="refresh" type="button">刷新额度证据</button><button id="export" type="button">导出账本概览</button><button id="disconnect" type="button">断开</button></div></div>
+    <div id="accounts" class="accounts"></div>
+    <div class="columns"><section class="panel"><h2>运行设置</h2><dl id="settings"></dl><a href="https://github.com/ZijiYu/CPS#配置参考" target="_blank" rel="noopener noreferrer">查看模型价格与配置说明 ↗</a></section><section class="panel"><h2>操作记录</h2><ul id="events" class="events"></ul></section></div>
+    <p class="muted bottom">停止服务或关闭插件会停止保护。关闭这个页面不会停止后台记账与额度检查。</p>
+  </section>
+  <p id="message" role="status" aria-live="polite"></p>
+</main>
+<dialog id="account-dialog"><form id="account-form"><h2>账户预算设置</h2><p id="account-name" class="muted"></p><input id="account-id" type="hidden"><label for="label">账户名称</label><input id="label" maxlength="80" required><label for="capacity">校准周总容量（API 等价 USD）</label><input id="capacity" type="number" min="0" max="1000000" step="0.000001" required><p id="budget-preview" class="muted"></p><p class="field-note">这是你与共享方约定或校准的参考值。填 0 会暂停该账户。不要把订阅费直接填成容量。</p><label class="check"><input id="paused" type="checkbox"> 暂停本地使用</label><p class="field-note">保存设置会保留本周已用和预占账目，不会重置额度。</p><p id="dialog-message" role="alert"></p><div class="actions"><button id="cancel-dialog" type="button">取消</button><button id="save-account" class="primary" type="submit">保存设置</button></div></form></dialog>
+<footer>Claude Weekly Share · CPS <span id="version"></span></footer>
+</body></html>

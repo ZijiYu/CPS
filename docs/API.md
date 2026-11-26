@@ -1,0 +1,50 @@
+# 管理 API
+
+所有动态接口位于 `/v0/management/plugins/claude-weekly-share/`，由 CPA 宿主强制验证管理密钥：
+
+```http
+Authorization: Bearer <CPA_MANAGEMENT_KEY>
+```
+
+资源页 `/v0/resource/plugins/claude-weekly-share/index.html`、`app.js`、`style.css` 仅包含静态文件，不包含账户数据。资源路径不能执行设置或刷新操作。
+
+## GET status
+
+返回 `version`、`share_percent: 10`、`metering: calibrated_api_equivalent_estimate`、运行配置、账户列表、操作事件和生成时间。
+
+账户字段中，`provider_used_percent` 是**整个账户**的官方周使用率；`usage.spent_microusd` 是本代理的 API 等价已用；`budget_microusd` 是该账户校准容量的 10%。它们没有相同的测量含义。
+
+`usage.reserved_microusd` 为尚未结算的预占。`reason` 是当前预算可用性原因，例如 `ready`、`local_budget_exhausted`、`usage_unconfirmed`、`quota_stale`。
+
+## POST account
+
+```json
+{
+  "id": "从 status.accounts[].id 取得的稳定账户摘要",
+  "label": "账户 A",
+  "weekly_capacity_usd": 100,
+  "paused": false
+}
+```
+
+容量必须为 0 至 1,000,000；0 表示未配置可用预算。名称最多 80 字符。此操作保留当周已用和预占，写入一条审计事件。容量与暂停值为完整替换，调用方应发送当前所需的全部字段。
+
+没有清空当周计数或提前恢复已用份额的接口。
+
+## POST refresh
+
+提交 `{}` 排队执行后台查询，返回 HTTP 202。查询受一分钟冷却限制；不会清零账本，不会发送模型探测请求，不会重置 Claude 上游额度。
+
+## GET export
+
+返回与 status 相同结构的 JSON 概览，便于保存到本地。它不是完整数据库备份，也不能用于恢复预占和去重记录。
+
+## 错误
+
+- 401/403：宿主拒绝管理密钥。
+- 400：设置参数、容量或账户 ID 无效。
+- 405：该动态接口不支持此方法。
+- 413：账户设置请求体超过 8 KiB。
+- 503：账本暂不可读。
+
+错误不返回 OAuth Token、客户端 API Key 或原始上游认证响应。

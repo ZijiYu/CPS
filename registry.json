@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "plugins": [{
+    "id": "claude-weekly-share",
+    "name": "Claude Weekly Share · 周份额控制",
+    "description": "Proxy-local weekly Claude OAuth budget ledger, automatic account switching and verified weekly reset recovery, with a management dashboard. Uses manually calibrated API-equivalent budgets; does not guarantee an exact percentage of Anthropic subscription allowance.",
+    "author": "ZijiYu",
+    "repository": "https://github.com/ZijiYu/CPS",
+    "homepage": "https://github.com/ZijiYu/CPS",
+    "license": "MIT",
+    "tags": ["Claude", "Scheduler", "Usage", "Management"]
+  }]
+}
