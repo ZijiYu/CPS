@@ -48,7 +48,11 @@ func fixtureCall(method *C.char, request *C.uint8_t, n C.size_t, out *C.buffer) 
 		var metadata map[string]any
 		_ = json.Unmarshal(req.RawJSON, &metadata)
 		base, _ := metadata["base_url"].(string)
-		result = pluginapi.AuthParseResponse{Handled: true, Auth: pluginapi.AuthData{ID: req.FileName, FileName: req.FileName, Provider: "claude", StorageJSON: req.RawJSON, Metadata: metadata, Attributes: map[string]string{"api_key": "local-fixture-key", "base_url": base}}}
+		apiKey, _ := metadata["fixture_api_key"].(string)
+		if apiKey == "" {
+			apiKey = "local-fixture-key"
+		}
+		result = pluginapi.AuthParseResponse{Handled: true, Auth: pluginapi.AuthData{ID: req.FileName, FileName: req.FileName, Provider: "claude", StorageJSON: req.RawJSON, Metadata: metadata, Attributes: map[string]string{"api_key": apiKey, "base_url": base}}}
 	}
 	raw, _ := json.Marshal(map[string]any{"ok": true, "result": result})
 	out.ptr = C.CBytes(raw)

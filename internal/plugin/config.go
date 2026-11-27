@@ -15,7 +15,11 @@ import (
 
 const ID = "claude-weekly-share"
 
-var Version = "0.1.0"
+var Version = "0.1.1"
+
+const OfficialWeeklyShare = "official_weekly_share"
+const OfficialPercentageDelta = "official_percentage_delta"
+const LegacyAPIBudget = "calibrated_api_equivalent_estimate"
 
 type Price struct {
 	Input      float64 `yaml:"input" json:"input"`
@@ -24,6 +28,9 @@ type Price struct {
 	CacheWrite float64 `yaml:"cache_write" json:"cache_write"`
 }
 type Config struct {
+	MeteringMode          string           `yaml:"metering_mode" json:"metering_mode"`
+	SettleDelay           string           `yaml:"settle_delay" json:"settle_delay"`
+	SettleWait            time.Duration    `yaml:"-" json:"-"`
 	DataDir               string           `yaml:"data_dir" json:"-"`
 	PollInterval          string           `yaml:"poll_interval" json:"poll_interval"`
 	MaxQuotaAge           string           `yaml:"max_quota_age" json:"max_quota_age"`
@@ -36,14 +43,21 @@ type Config struct {
 }
 
 func ParseConfig(raw []byte) (Config, error) {
-	c := Config{DataDir: "plugins/data/claude-weekly-share", PollInterval: "5m", MaxQuotaAge: "15m", RequestReserveUSD: 0.5, MaxInflightPerAccount: 1, Prices: map[string]Price{}}
+	c := Config{MeteringMode: OfficialPercentageDelta, SettleDelay: "2s", DataDir: "plugins/data/claude-weekly-share", PollInterval: "5m", MaxQuotaAge: "15m", RequestReserveUSD: 0.5, MaxInflightPerAccount: 1, Prices: map[string]Price{}}
 	if e := yaml.Unmarshal(raw, &c); e != nil {
 		return c, errors.New("invalid_plugin_config")
 	}
 	if strings.TrimSpace(c.DataDir) == "" {
 		return c, errors.New("data_dir_required")
 	}
+	if c.MeteringMode != OfficialWeeklyShare && c.MeteringMode != OfficialPercentageDelta && c.MeteringMode != LegacyAPIBudget {
+		return c, errors.New("unsupported_metering_mode")
+	}
 	var e error
+	c.SettleWait, e = time.ParseDuration(c.SettleDelay)
+	if e != nil || c.SettleWait < 0 || c.SettleWait > 30*time.Second {
+		return c, errors.New("settle_delay_must_be_0s_to_30s")
+	}
 	c.PollEvery, e = time.ParseDuration(c.PollInterval)
 	if e != nil || c.PollEvery < time.Minute || c.PollEvery > time.Hour {
 		return c, errors.New("poll_interval_must_be_1m_to_1h")

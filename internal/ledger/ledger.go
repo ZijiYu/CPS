@@ -77,9 +77,11 @@ type Event struct {
 
 type View struct {
 	Account
-	Usage  Period `json:"usage"`
-	Budget int64  `json:"budget_microusd"`
-	Reason string `json:"reason"`
+	Usage             Period   `json:"usage"`
+	Budget            int64    `json:"budget_microusd"`
+	Reason            string   `json:"reason"`
+	LocalUsedPercent  *float64 `json:"local_used_percent"`
+	LocalLimitPercent float64  `json:"local_limit_percent"`
 }
 
 type Store struct{ db *bolt.DB }
@@ -297,7 +299,7 @@ func (s *Store) Views(reserve int64, maxAge time.Duration, now time.Time) ([]Vie
 				return e
 			}
 			p := getPeriod(tx, a.ID, a.Period)
-			out = append(out, View{a, p, Budget(a), reason(a, p, reserve, maxAge, now)})
+			out = append(out, View{Account: a, Usage: p, Budget: Budget(a), Reason: reason(a, p, reserve, maxAge, now)})
 			return nil
 		})
 	})

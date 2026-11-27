@@ -1,5 +1,5 @@
 GO ?= go
-VERSION ?= 0.1.0
+VERSION ?= 0.1.1
 GOOS ?= $(shell $(GO) env GOOS)
 GOARCH ?= $(shell $(GO) env GOARCH)
 EXT := so
@@ -12,6 +12,7 @@ PLUGIN := claude-weekly-share
 build:
 	mkdir -p dist
 	CGO_ENABLED=1 $(GO) build -trimpath -buildmode=c-shared -ldflags '-X github.com/ZijiYu/CPS/internal/plugin.Version=$(VERSION)' -o dist/$(PLUGIN).$(EXT) ./cmd/cps-plugin
+	$(GO) build -trimpath -o dist/cps-install ./cmd/cps-install
 
 test:
 	$(GO) test -race ./...

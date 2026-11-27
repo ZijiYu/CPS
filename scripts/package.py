@@ -21,8 +21,10 @@ lib = root / 'dist' / ('claude-weekly-share.' + ext)
 out = root / 'dist' / f'claude-weekly-share_{a.version}_{a.os}_{a.arch}.zip'
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     z.write(lib, lib.name)
+    z.write(root / 'dist' / 'cps-install', 'cps-install')
     for name in ['LICENSE', 'NOTICE', 'THIRD_PARTY_LICENSES.txt', 'README.md',
-                 'configs/example.yaml', 'docs/ARCHITECTURE.md', 'docs/API.md']:
+                 'configs/example.yaml', 'docs/ARCHITECTURE.md', 'docs/API.md',
+                 'docs/CLAUDE-QUOTA.md', 'docs/LEGACY-API-BUDGET.md']:
         z.write(root / name, name)
 digest = hashlib.sha256(out.read_bytes()).hexdigest()
 (out.parent / f'checksums-{a.os}-{a.arch}.txt').write_text(f'{digest}  {out.name}\n')

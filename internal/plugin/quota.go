@@ -59,6 +59,9 @@ func validPercent(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) &
 // send inference requests, refresh OAuth tokens, or copy credentials to disk.
 func fetchQuota(ctx context.Context, token, proxy string) (quotaDoc, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if err := configureQuotaTrust(transport); err != nil {
+		return quotaDoc{}, errors.New("quota_tls_setup_error")
+	}
 	defer transport.CloseIdleConnections()
 	if proxy != "" && proxy != "none" && proxy != "direct" {
 		u, e := url.Parse(proxy)

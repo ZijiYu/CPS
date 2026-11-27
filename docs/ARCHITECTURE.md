@@ -1,5 +1,9 @@
 # 架构与状态机
 
+0.1.1 默认 `official_percentage_delta`。`internal/weekly` 将每个本地请求开始/结束时的官方百分比增量存入独立的 `weekly.db`，按百万分之一百分点记账；10 个百分点为上限。同账户单一采样窗口，结束后默认等待 2 秒，查询失败则保留在途状态并等待后台补结算。空闲期变化不计入。新周需官方周期证据；重启遗留且未确认结束的请求冻结到新周。Token 回调只做独立统计，不参与周百分比换算。
+
+`official_weekly_share` 是可选严格模式，精确归因尚不可用时拒绝。`official_share_supported: false` 表示不支持精确独立归因。以下金额预占状态机仅适用于显式旧模式 `calibrated_api_equivalent_estimate`。数据边界见 [CLAUDE-QUOTA.md](CLAUDE-QUOTA.md)。
+
 ## 组成
 
 ```mermaid

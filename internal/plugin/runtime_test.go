@@ -44,6 +44,7 @@ func testRuntime(t *testing.T) *Runtime {
 		t.Fatal(e)
 	}
 	cfg.Prices = map[string]Price{"claude-test": {Input: 3, Output: 15, CacheRead: .3, CacheWrite: 6}}
+	cfg.MeteringMode = LegacyAPIBudget // legacy ledger tests must opt in explicitly
 	r := New(nil)
 	r.cfg = cfg
 	r.store = s
@@ -187,5 +188,34 @@ func TestQuotaParserAndConfigValidation(t *testing.T) {
 	}
 	if _, e := ParseConfig([]byte("poll_interval: 1s")); e == nil {
 		t.Fatal("rapid polling accepted")
+	}
+}
+
+func TestOfficialShareDoesNotSubstituteMoneyOrGlobalPercentage(t *testing.T) {
+	r := testRuntime(t)
+	r.cfg.MeteringMode = OfficialWeeklyShare
+	p := r.pick(pickRequest())
+	if !p.Handled || !p.Reject || p.RejectCode != "official_share_attribution_unavailable" {
+		t.Fatalf("unattributable subscription usage admitted: %+v", p)
+	}
+	if !r.guard(guardRequest()).Terminate {
+		t.Fatal("another scheduler bypassed the official-share guard")
+	}
+	status := r.manage(pluginapi.ManagementRequest{Method: "GET", Path: "/v0/management/plugins/" + ID + "/status"})
+	var d map[string]any
+	if err := json.Unmarshal(status.Body, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d["metering"] != OfficialWeeklyShare || d["official_share_supported"] != false || d["local_share_used_percent"] != nil {
+		t.Fatalf("invented a local quota percentage: %s", status.Body)
+	}
+	body := []byte(`{"id":"a","weekly_capacity_usd":100,"label":"fixture"}`)
+	resp := r.manage(pluginapi.ManagementRequest{Method: "POST", Path: "/v0/management/plugins/" + ID + "/account", Body: body})
+	if resp.StatusCode != 400 {
+		t.Fatal("manual dollars accepted as official capacity")
+	}
+	defaults, err := ParseConfig(nil)
+	if err != nil || defaults.MeteringMode != OfficialPercentageDelta {
+		t.Fatal("official quota is not the default mode")
 	}
 }

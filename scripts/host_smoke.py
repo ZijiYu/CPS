@@ -2,7 +2,7 @@
 """Optional real CPA host load/auth/resource test, with no provider credentials.
 
 Usage: python3 scripts/host_smoke.py /path/to/cli-proxy-api /path/to/plugin.dylib
-The supplied CPA binary should be v8.1.7. It runs on a temporary loopback port.
+Supported test targets are CPA v8.0.56 and v8.1.7. It uses a temporary loopback port.
 """
 import json
 import pathlib

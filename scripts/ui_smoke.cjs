@@ -25,7 +25,7 @@ const assert=require('node:assert/strict');
   let writes=0;
   await page.route('**/v0/management/plugins/claude-weekly-share/**',async route=>{
     const req=route.request();if(req.headers().authorization!=='Bearer fixture-key'){await route.fulfill({status:401,json:{error:'unauthorized'}});return;}
-    if(req.url().endsWith('/account')){const body=req.postDataJSON();const a=state.accounts.find(x=>x.id===body.id);a.label=body.label;a.capacity_microusd=Math.round(body.weekly_capacity_usd*1e6);a.budget_microusd=Math.floor(a.capacity_microusd*.1);a.paused=body.paused;a.reason=a.paused?'paused':'ready';writes++;await route.fulfill({json:{ok:true}});return;}
+    if(req.url().endsWith('/account')){const body=req.postDataJSON();const a=state.accounts.find(x=>x.id===body.id);a.label=body.label;if(body.weekly_capacity_usd!==undefined){a.capacity_microusd=Math.round(body.weekly_capacity_usd*1e6);a.budget_microusd=Math.floor(a.capacity_microusd*.1);}else assert.notEqual(state.metering,'calibrated_api_equivalent_estimate');a.paused=body.paused;a.reason=state.metering==='official_weekly_share'?'official_share_attribution_unavailable':a.paused?'paused':'ready';writes++;await route.fulfill({json:{ok:true}});return;}
     if(req.url().endsWith('/refresh')){await route.fulfill({status:202,json:{status:'queued'}});return;}
     await route.fulfill({json:state});
   });
@@ -42,6 +42,16 @@ const assert=require('node:assert/strict');
     await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.getByRole('button',{name:'设置预算'}).first().click();await page.screenshot({path:path.join(out,'mobile.png'),fullPage:true});
     assert.ok(await page.evaluate(()=>{const r=document.getElementById('account-dialog').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;}));
     await page.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'断开',exact:true}).click();assert.ok(await page.locator('#connect-form').isVisible());
-    assert.deepEqual(errors,[]);console.log('PASS: login/auth error, budget form, preserved usage, safe labels, no key persistence, mobile layout, disconnect');
+    state.metering='official_weekly_share';state.version='0.1.1';state.accounts.forEach(a=>{a.reason='official_share_attribution_unavailable';a.budget_microusd=0;});
+    await page.setViewportSize({width:1280,height:900});await page.locator('#management-key').fill('fixture-key');await page.locator('#connect-form button').click();await page.locator('#dashboard:not([hidden])').waitFor();
+    await page.getByText('无法归因 / 10%',{exact:true}).first().waitFor();assert.ok(!(await page.locator('#accounts').innerText()).includes('$'));
+    await page.screenshot({path:path.join(out,'desktop.png'),fullPage:true});
+    await page.getByRole('button',{name:'账户设置',exact:true}).first().click();assert.ok(await page.locator('#capacity-fields').isHidden());
+    await page.locator('#label').fill('账户 A');await page.getByRole('button',{name:'保存设置'}).click();await page.locator('#account-dialog').waitFor({state:'hidden'});
+    await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'账户设置',exact:true}).first().click();await page.screenshot({path:path.join(out,'mobile.png'),fullPage:true});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'断开',exact:true}).click();state.metering='official_percentage_delta';state.accounts.forEach((a,i)=>{a.local_used_percent=[3.2,10.6,0.9][i];a.reason=i===1?'local_budget_exhausted':'ready';});
+    await page.setViewportSize({width:1280,height:900});await page.locator('#management-key').fill('fixture-key');await page.locator('#connect-form button').click();await page.locator('#dashboard:not([hidden])').waitFor();await page.getByText('3.2% / 10%',{exact:true}).waitFor();assert.ok(!(await page.locator('#accounts').innerText()).includes('$'));await page.screenshot({path:path.join(out,'desktop.png'),fullPage:true});
+    await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'账户设置',exact:true}).first().click();assert.ok(await page.locator('#capacity-fields').isHidden());await page.screenshot({path:path.join(out,'mobile.png'),fullPage:true});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.deepEqual(errors,[]);console.log('PASS: auth, legacy preservation, strict rejection state, percentage estimates, no dollar input, safe labels, key privacy, mobile layout');
   } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -15,6 +15,7 @@ import (
 
 	"github.com/ZijiYu/CPS/internal/ledger"
 	webui "github.com/ZijiYu/CPS/internal/web"
+	"github.com/ZijiYu/CPS/internal/weekly"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -23,6 +24,7 @@ type Runtime struct {
 	mu            sync.RWMutex
 	cfg           Config
 	store         *ledger.Store
+	weekly        *weekly.Store
 	creds         map[string]credential
 	host          HostCall
 	ctx           context.Context
@@ -51,6 +53,10 @@ func (r *Runtime) Close() {
 	if r.store != nil {
 		_ = r.store.Close()
 		r.store = nil
+	}
+	if r.weekly != nil {
+		_ = r.weekly.Close()
+		r.weekly = nil
 	}
 }
 func (r *Runtime) config() Config { r.mu.RLock(); defer r.mu.RUnlock(); return r.cfg }
@@ -81,6 +87,13 @@ func (r *Runtime) configure(raw []byte) error {
 			return errors.New("cannot_open_ledger_database")
 		}
 		r.store = s
+		w, e := weekly.Open(filepath.Join(c.DataDir, "weekly.db"))
+		if e != nil {
+			s.Close()
+			r.store = nil
+			return errors.New("cannot_open_weekly_percentage_database")
+		}
+		r.weekly = w
 		r.ctx, r.cancel = context.WithCancel(context.Background())
 		r.wg.Add(1)
 		go r.loop()
@@ -205,6 +218,11 @@ func (r *Runtime) Refresh(ctx context.Context) error {
 		if e = r.store.Observe(c.Key, c.Label, *q.Weekly.Reset, *q.Weekly.Used, q.Five.Used, q.Five.Reset, time.Now()); e != nil {
 			_ = r.store.MarkError(c.Key, "quota_snapshot_rejected")
 		}
+		if r.weekly != nil {
+			if e = r.weekly.Observe(c.Key, *q.Weekly.Reset, *q.Weekly.Used, time.Now()); e != nil {
+				_ = r.store.MarkError(c.Key, e.Error())
+			}
+		}
 	}
 	return nil
 }
@@ -239,6 +257,15 @@ func (r *Runtime) Handle(method string, raw []byte) (any, error) {
 		}
 		if r.store != nil {
 			_ = r.store.Freeze(req.RequestID, time.Now())
+		}
+		if r.weekly != nil {
+			keys, e := r.weekly.CompleteAfter(req.RequestID, r.config().SettleWait, time.Now())
+			if e != nil {
+				return nil, e
+			}
+			for _, key := range keys {
+				r.scheduleSnapshot(key)
+			}
 		}
 		return map[string]any{}, nil
 	case "usage.handle":
@@ -276,6 +303,14 @@ func (r *Runtime) pick(req pluginapi.SchedulerPickRequest) pluginapi.SchedulerPi
 		return deny
 	}
 	cfg := r.config()
+	if cfg.MeteringMode == OfficialPercentageDelta {
+		return r.pickPercentage(req)
+	}
+	if cfg.MeteringMode == OfficialWeeklyShare {
+		deny.RejectCode = "official_share_attribution_unavailable"
+		deny.RejectReason = "The provider has not supplied proxy-local weekly quota attribution; an exact 10% share cannot be verified."
+		return deny
+	}
 	views, e := r.store.Views(cfg.Reserve, cfg.MaxAge, time.Now())
 	if e != nil {
 		return deny
@@ -337,6 +372,12 @@ func (r *Runtime) guard(req pluginapi.RequestInterceptRequest) pluginapi.Request
 		}
 		return pluginapi.RequestInterceptResponse{}
 	}
+	if r.config().MeteringMode == OfficialWeeklyShare {
+		return terminated("official_share_attribution_unavailable", false)
+	}
+	if r.config().MeteringMode == OfficialPercentageDelta {
+		return r.guardPercentage(req, c, id)
+	}
 	var payload map[string]any
 	if len(req.Body) > 0 && json.Unmarshal(req.Body, &payload) != nil {
 		return terminated("request_body_unreadable", false)
@@ -368,6 +409,17 @@ func (r *Runtime) guard(req pluginapi.RequestInterceptRequest) pluginapi.Request
 func (r *Runtime) usage(u pluginapi.UsageRecord) error {
 	if u.Provider != "claude" || r.store == nil {
 		return nil
+	}
+	if r.config().MeteringMode == OfficialPercentageDelta {
+		if r.weekly == nil {
+			return nil
+		}
+		d := u.Detail
+		read := d.CacheReadTokens
+		if read == 0 && d.CacheCreationTokens == 0 {
+			read = d.CachedTokens
+		}
+		return r.weekly.Tokens(u.SelectionID, u.AuthID, u.RequestID, d.InputTokens, d.OutputTokens, read, d.CacheCreationTokens)
 	}
 	// CPA v8.1.7's executor creates a separate usage RequestID. Correlate
 	// its receipt to the lifecycle reservation by the per-attempt selection
@@ -462,11 +514,20 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 			return jsonResponse(503, map[string]string{"error": "ledger_read_failed"})
 		}
 		events, _ := r.store.Events()
+		if cfg.MeteringMode == OfficialWeeklyShare {
+			for i := range views {
+				views[i].Reason = "official_share_attribution_unavailable"
+				views[i].Budget = 0 // no fabricated subscription capacity
+			}
+		}
+		if cfg.MeteringMode == OfficialPercentageDelta {
+			r.percentageViews(views, cfg)
+		}
 		r.mu.RLock()
 		pollError := r.lastPollError
 		rosterCount := len(r.creds)
 		r.mu.RUnlock()
-		return jsonResponse(200, map[string]any{"version": Version, "share_percent": 10, "metering": "calibrated_api_equivalent_estimate", "config": cfg, "accounts": views, "events": events, "roster_error": pollError, "roster_handles": rosterCount, "generated_at": time.Now().UTC()})
+		return jsonResponse(200, map[string]any{"version": Version, "share_percent": 10, "metering": cfg.MeteringMode, "official_share_supported": false, "local_share_used_percent": nil, "config": cfg, "accounts": views, "events": events, "roster_error": pollError, "roster_handles": rosterCount, "generated_at": time.Now().UTC()})
 	case "account":
 		if req.Method != "POST" {
 			break
@@ -475,19 +536,40 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 			return jsonResponse(413, map[string]string{"error": "body_too_large"})
 		}
 		var body struct {
-			ID       string  `json:"id"`
-			Label    string  `json:"label"`
-			Capacity float64 `json:"weekly_capacity_usd"`
-			Paused   bool    `json:"paused"`
+			ID       string   `json:"id"`
+			Label    string   `json:"label"`
+			Capacity *float64 `json:"weekly_capacity_usd"`
+			Paused   bool     `json:"paused"`
 		}
 		if json.Unmarshal(req.Body, &body) != nil {
 			return jsonResponse(400, map[string]string{"error": "invalid_json"})
 		}
-		amount, e := Money(body.Capacity)
-		if e != nil {
-			return jsonResponse(400, map[string]string{"error": "invalid_capacity"})
+		var amount int64
+		if r.config().MeteringMode != LegacyAPIBudget {
+			if body.Capacity != nil {
+				return jsonResponse(400, map[string]string{"error": "manual_capacity_cannot_define_official_quota"})
+			}
+			views, e := r.store.Views(1, time.Hour, time.Now())
+			if e != nil {
+				return jsonResponse(503, map[string]string{"error": "ledger_read_failed"})
+			}
+			for _, v := range views {
+				if v.ID == body.ID {
+					amount = v.Capacity
+					break
+				}
+			}
+		} else {
+			if body.Capacity == nil {
+				return jsonResponse(400, map[string]string{"error": "capacity_required_for_legacy_mode"})
+			}
+			var e error
+			amount, e = Money(*body.Capacity)
+			if e != nil {
+				return jsonResponse(400, map[string]string{"error": "invalid_capacity"})
+			}
 		}
-		if e = r.store.ConfigureAccount(body.ID, body.Label, amount, body.Paused, time.Now()); e != nil {
+		if e := r.store.ConfigureAccount(body.ID, body.Label, amount, body.Paused, time.Now()); e != nil {
 			return jsonResponse(400, map[string]string{"error": e.Error()})
 		}
 		return jsonResponse(200, map[string]bool{"ok": true})

@@ -10,13 +10,19 @@ Authorization: Bearer <CPA_MANAGEMENT_KEY>
 
 ## GET status
 
-返回 `version`、`share_percent: 10`、`metering: calibrated_api_equivalent_estimate`、运行配置、账户列表、操作事件和生成时间。
+默认 `metering: official_percentage_delta`。每个账户的 `local_used_percent` 是采样窗口增量累计估算，`local_limit_percent: 10`，`reason` 表示可用、待结算或达到上限。`official_share_supported: false` 表示缺少精确独立官方归因，不代表估算功能停用。顶部 `local_share_used_percent` 不汇总多个账户，保持 null。
+
+可选严格模式 `metering: official_weekly_share` 时，账户原因是 `official_share_attribution_unavailable`，本地使用比例为 null。两种非金额模式的 `budget_microusd: 0` 均不能被当成官方容量。旧金额字段只用于历史兼容。
+
+显式旧模式返回 `metering: calibrated_api_equivalent_estimate`；其他公共字段包括 `version`、`share_percent: 10`、运行配置、账户列表、事件与生成时间。
 
 账户字段中，`provider_used_percent` 是**整个账户**的官方周使用率；`usage.spent_microusd` 是本代理的 API 等价已用；`budget_microusd` 是该账户校准容量的 10%。它们没有相同的测量含义。
 
 `usage.reserved_microusd` 为尚未结算的预占。`reason` 是当前预算可用性原因，例如 `ready`、`local_budget_exhausted`、`usage_unconfirmed`、`quota_stale`。
 
 ## POST account
+
+官方模式只接受 `id`、`label`、`paused`；出现 `weekly_capacity_usd` 将返回 400。下面的容量参数仅适用于显式旧模式：
 
 ```json
 {
