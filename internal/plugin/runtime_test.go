@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -29,6 +30,39 @@ func TestLocalRosterDiscoveryRetriesBeforeQuotaCooldown(t *testing.T) {
 	}
 	if calls != 2 || len(r.creds) != 2 {
 		t.Fatal("startup discovery was incorrectly throttled by the external quota timer")
+	}
+}
+
+func TestCredentialDataWarmupRetriesBeforeExternalQuotaCooldown(t *testing.T) {
+	r := testRuntime(t)
+	gets, queries := 0, 0
+	r.host = func(method string, _ any) (json.RawMessage, error) {
+		if method == "host.auth.list" {
+			return json.RawMessage(`{"files":[{"id":"fixture","auth_index":"index","provider":"claude","email":"fixture@example.test"}]}`), nil
+		}
+		gets++
+		if gets == 1 {
+			return nil, errors.New("host credential storage still loading")
+		}
+		return json.RawMessage(`{"json":{"access_token":"synthetic"}}`), nil
+	}
+	r.quotaReader = func(context.Context, string, string) (quotaDoc, error) {
+		queries++
+		used := 20.0
+		reset := time.Now().Add(time.Hour)
+		return quotaDoc{Weekly: window{Used: &used, Reset: &reset}}, nil
+	}
+	if err := r.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r.lastPollError != "credential_data_pending" || len(r.quotaPoll) != 0 {
+		t.Fatal("local warmup consumed external quota cooldown")
+	}
+	if err := r.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if gets != 2 || queries != 1 || r.lastPollError != "" {
+		t.Fatal("credential warmup did not recover immediately", gets, queries, r.lastPollError)
 	}
 }
 

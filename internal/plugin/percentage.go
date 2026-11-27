@@ -95,7 +95,7 @@ func (r *Runtime) readPercentage(ctx context.Context, c credential) (quotaDoc, e
 		return quotaDoc{}, errors.New("oauth_token_missing")
 	}
 	proxy, _ := auth.JSON["proxy_url"].(string)
-	q, err := fetchQuota(ctx, token, proxy)
+	q, err := r.quotaReader(ctx, token, proxy)
 	if err != nil {
 		return q, err
 	}

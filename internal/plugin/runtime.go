@@ -32,12 +32,13 @@ type Runtime struct {
 	wake          chan struct{}
 	wg            sync.WaitGroup
 	pollMu        sync.Mutex
-	lastPoll      time.Time
+	quotaPoll     map[string]time.Time
+	quotaReader   func(context.Context, string, string) (quotaDoc, error)
 	lastPollError string
 }
 
 func New(host HostCall) *Runtime {
-	return &Runtime{host: host, creds: map[string]credential{}, wake: make(chan struct{}, 1)}
+	return &Runtime{host: host, creds: map[string]credential{}, wake: make(chan struct{}, 1), quotaPoll: map[string]time.Time{}, quotaReader: fetchQuota}
 }
 func (r *Runtime) Close() {
 	r.mu.Lock()
@@ -125,7 +126,7 @@ func (r *Runtime) loop() {
 		_ = r.Refresh(r.ctx)
 		interval := r.config().PollEvery
 		r.mu.RLock()
-		empty := len(r.creds) == 0
+		empty := len(r.creds) == 0 || r.lastPollError != ""
 		r.mu.RUnlock()
 		if empty {
 			emptyRuns++
@@ -187,10 +188,7 @@ func (r *Runtime) Refresh(ctx context.Context) error {
 	if len(groups) == 0 {
 		return nil
 	}
-	if time.Since(r.lastPoll) < time.Minute {
-		return nil
-	}
-	r.lastPoll = time.Now()
+	credentialPending := false
 	for _, c := range groups {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -201,15 +199,21 @@ func (r *Runtime) Refresh(ctx context.Context) error {
 		}
 		if e != nil || json.Unmarshal(raw, &auth) != nil {
 			_ = r.store.MarkError(c.Key, "credential_unavailable")
+			credentialPending = true
 			continue
 		}
 		token, _ := auth.JSON["access_token"].(string)
 		if token == "" {
 			_ = r.store.MarkError(c.Key, "oauth_token_missing")
+			credentialPending = true
 			continue
 		}
 		proxy, _ := auth.JSON["proxy_url"].(string)
-		q, e := fetchQuota(ctx, token, proxy)
+		if time.Since(r.quotaPoll[c.Key]) < time.Minute {
+			continue
+		}
+		r.quotaPoll[c.Key] = time.Now()
+		q, e := r.quotaReader(ctx, token, proxy)
 		token = ""
 		if e != nil {
 			_ = r.store.MarkError(c.Key, e.Error())
@@ -224,6 +228,13 @@ func (r *Runtime) Refresh(ctx context.Context) error {
 			}
 		}
 	}
+	r.mu.Lock()
+	if credentialPending {
+		r.lastPollError = "credential_data_pending"
+	} else {
+		r.lastPollError = ""
+	}
+	r.mu.Unlock()
 	return nil
 }
 
