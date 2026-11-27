@@ -22,6 +22,8 @@ jobs:
       - run: make test check build
       - run: python3 scripts/abi_smoke.py dist/claude-weekly-share.${{ runner.os == 'macOS' && 'dylib' || 'so' }}
       - run: python3 scripts/compat_smoke.py --version 8.0.56 --version 8.1.7 --library dist/claude-weekly-share.${{ runner.os == 'macOS' && 'dylib' || 'so' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
   dashboard:
     runs-on: ubuntu-24.04
     steps:

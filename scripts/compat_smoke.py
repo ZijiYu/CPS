@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
+import urllib.parse
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--version', action='append', required=True)
@@ -23,7 +24,17 @@ arches = {'arm64': ('arm64', 'aarch64'), 'aarch64': ('arm64', 'aarch64'), 'x86_6
 arch = arches[platform.machine()]
 
 def read(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'CPS-compatibility-test'}), timeout=60) as response:
+    headers = {'User-Agent': 'CPS-compatibility-test'}
+    opener = urllib.request.build_opener()
+    if urllib.parse.urlparse(url).hostname == 'api.github.com' and os.environ.get('GH_TOKEN'):
+        headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
+        # Metadata requests should never redirect; keep CI credentials on the
+        # API origin. Public asset downloads below carry no Authorization.
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, request, fp, code, message, headers, newurl):
+                return None
+        opener = urllib.request.build_opener(NoRedirect())
+    with opener.open(urllib.request.Request(url, headers=headers), timeout=60) as response:
         return response.read()
 
 for version in args.version:
