@@ -24,13 +24,49 @@ type Period struct {
 	Requests                   int64  `json:"requests"`
 	Pending                    string `json:"pending"`
 	Input, Output, Read, Write int64
+	// Local settlement (see SettleLocal). Provisional is the part of Used that
+	// came from token estimates. It is replaced by the observed delta since
+	// SpanBefore as soon as a snapshot read at or after SpanAfter arrives.
+	Provisional int64     `json:"provisional_micropercent"`
+	SpanOpen    bool      `json:"span_open"`
+	SpanBefore  float64   `json:"span_before"`
+	SpanAfter   time.Time `json:"span_after"`
+	SpanWeight  int64     `json:"span_weight"`
+	Local       int64     `json:"local_settlements"`
+	// Weight is the token weight behind the observed part of Used. Their ratio
+	// in this same period is the only token-to-percentage rate ever applied.
+	Weight int64 `json:"observed_weight"`
 }
 type Attempt struct {
 	ID, Account, Period, RequestID, SelectionID, AuthID, State string
 	Before                                                     float64
 	CreatedAt                                                  time.Time
 	SettleAfter                                                time.Time
+	Input, Output, Read, Write                                 int64
+	Estimate                                                   int64 // provisional micropercent charged by SettleLocal
 }
+
+// MinWeight is the observed token weight a period needs before its own rate
+// is trusted for a provisional charge. Provider utilization is reported in
+// coarse steps, so a rate taken from a few small requests is mostly noise.
+const MinWeight = 40 * 200_000
+
+// weight folds a token receipt into one number using the public relative
+// prices of the four token classes (input 1, output 5, cache write 1.25,
+// cache read 0.1), scaled by 40 to stay in integers. It only apportions an
+// observed percentage between requests; it is never an absolute capacity.
+func weight(input, output, read, write int64) int64 {
+	return 40*input + 200*output + 4*read + 50*write
+}
+
+// observe replaces every provisional charge of the open span, plus the attempt
+// being closed with it, by the provider delta that covers them.
+func (p *Period) observe(delta float64, attempt int64) {
+	p.Used += int64(math.Ceil(math.Max(0, delta)*1e6-0.000001)) - p.Provisional
+	p.Weight += p.SpanWeight + attempt
+	p.Provisional, p.SpanOpen, p.SpanBefore, p.SpanAfter, p.SpanWeight = 0, false, 0, time.Time{}, 0
+}
+
 type Store struct{ db *bolt.DB }
 
 var accountBucket = []byte("accounts")
@@ -98,7 +134,9 @@ func Open(path string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 // Observe settles only completed local request windows. Idle changes are never
-// charged. A later official period is required to open a fresh local allowance.
+// charged, except inside a span that SettleLocal opened: there the whole delta
+// since the span began replaces the provisional charges. A later official
+// period is required to open a fresh local allowance.
 func (s *Store) Observe(id string, reset time.Time, used float64, now time.Time) error {
 	if id == "" || reset.IsZero() || !reset.After(now) || reset.After(now.Add(8*24*time.Hour)) || !valid(used) {
 		return errors.New("invalid_quota_snapshot")
@@ -122,24 +160,32 @@ func (s *Store) Observe(id string, reset time.Time, used float64, now time.Time)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		var attempt Attempt
 		if p.Pending != "" {
-			var attempt Attempt
 			if err := get(tx, attemptBucket, p.Pending, &attempt); err != nil {
 				return err
 			}
-			if attempt.State == "awaiting_snapshot" && !now.Before(attempt.SettleAfter) {
-				if used+0.000001 < attempt.Before {
-					return errors.New("provider_usage_decreased_unconfirmed")
-				}
-				delta := math.Max(0, used-attempt.Before)
-				p.Used += int64(math.Ceil(delta*1e6 - 0.000001))
-				p.Requests++
-				p.Pending = ""
-				attempt.State = "settled"
-				if err := put(tx, attemptBucket, attempt.ID, attempt); err != nil {
-					return err
-				}
+		}
+		switch {
+		case attempt.State == "awaiting_snapshot" && !now.Before(attempt.SettleAfter):
+			if used+0.000001 < attempt.Before {
+				return errors.New("provider_usage_decreased_unconfirmed")
 			}
+			before := attempt.Before
+			if p.SpanOpen {
+				before = math.Min(before, p.SpanBefore)
+			}
+			p.observe(used-before, weight(attempt.Input, attempt.Output, attempt.Read, attempt.Write))
+			p.Requests++
+			p.Pending = ""
+			attempt.State = "settled"
+			if err := put(tx, attemptBucket, attempt.ID, attempt); err != nil {
+				return err
+			}
+		case p.Pending == "" && p.SpanOpen && !now.Before(p.SpanAfter) && used+0.000001 >= p.SpanBefore:
+			// A lower read cannot be attributed; the provisional charge stands
+			// until a later read confirms the span.
+			p.observe(used-p.SpanBefore, 0)
 		}
 		if err := put(tx, accountBucket, id, a); err != nil {
 			return err
@@ -242,6 +288,61 @@ func (s *Store) CompleteAfter(request string, delay time.Duration, now time.Time
 	})
 	return accounts, err
 }
+
+// SettleLocal closes a completed attempt whose provider snapshot has not
+// arrived grace after it was due, so one unanswered quota read cannot hold the
+// account. The charge is provisional: the attempt's token weight at the rate
+// this period has observed so far (nothing until MinWeight is observed), and
+// the next snapshot replaces it with the provider delta since the span began.
+// It reports whether an attempt was closed.
+func (s *Store) SettleLocal(id string, grace time.Duration, now time.Time) (bool, error) {
+	closed := false
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		var a Account
+		if err := get(tx, accountBucket, id, &a); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		var p Period
+		if err := get(tx, periodBucket, key(id, a.Period), &p); errors.Is(err, os.ErrNotExist) || p.Pending == "" {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		var attempt Attempt
+		if err := get(tx, attemptBucket, p.Pending, &attempt); err != nil {
+			return err
+		}
+		if attempt.State != "awaiting_snapshot" || now.Before(attempt.SettleAfter.Add(grace)) {
+			return nil
+		}
+		w := weight(attempt.Input, attempt.Output, attempt.Read, attempt.Write)
+		if observed := p.Used - p.Provisional; observed > 0 && p.Weight >= MinWeight {
+			attempt.Estimate = int64(math.Ceil(float64(w) * float64(observed) / float64(p.Weight)))
+		}
+		if !p.SpanOpen || attempt.Before < p.SpanBefore {
+			p.SpanBefore = attempt.Before
+		}
+		if attempt.SettleAfter.After(p.SpanAfter) {
+			p.SpanAfter = attempt.SettleAfter
+		}
+		p.SpanOpen = true
+		p.SpanWeight += w
+		p.Provisional += attempt.Estimate
+		p.Used += attempt.Estimate
+		p.Requests++
+		p.Local++
+		p.Pending = ""
+		attempt.State = "settled_local"
+		if err := put(tx, attemptBucket, attempt.ID, attempt); err != nil {
+			return err
+		}
+		closed = true
+		return put(tx, periodBucket, key(id, a.Period), p)
+	})
+	return closed, err
+}
 func (s *Store) Tokens(selection, auth, receipt string, input, output, read, write int64) error {
 	if selection == "" || auth == "" || receipt == "" || input < 0 || output < 0 || read < 0 || write < 0 {
 		return errors.New("invalid_usage")
@@ -275,6 +376,21 @@ func (s *Store) Tokens(selection, auth, receipt string, input, output, read, wri
 		p.Output += output
 		p.Read += read
 		p.Write += write
+		a.Input += input
+		a.Output += output
+		a.Read += read
+		a.Write += write
+		if err := put(tx, attemptBucket, a.ID, a); err != nil {
+			return err
+		}
+		// A receipt that arrives after its attempt was closed still belongs to
+		// the same evidence: observed, or waiting in the open span.
+		switch w := weight(input, output, read, write); {
+		case a.State == "settled_local" && p.SpanOpen:
+			p.SpanWeight += w
+		case a.State == "settled" || a.State == "settled_local":
+			p.Weight += w
+		}
 		if err := put(tx, periodBucket, key(a.Account, a.Period), p); err != nil {
 			return err
 		}

@@ -55,8 +55,13 @@ func TestCredentialDataWarmupRetriesBeforeExternalQuotaCooldown(t *testing.T) {
 	if err := r.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if r.lastPollError != "credential_data_pending" || len(r.quotaPoll) != 0 {
-		t.Fatal("local warmup consumed external quota cooldown")
+	for _, g := range r.gates {
+		if !g.reads[quotaBurst-1].IsZero() {
+			t.Fatal("local warmup consumed external quota cooldown")
+		}
+	}
+	if r.lastPollError != "credential_data_pending" {
+		t.Fatal("credential warmup not reported", r.lastPollError)
 	}
 	if err := r.Refresh(context.Background()); err != nil {
 		t.Fatal(err)

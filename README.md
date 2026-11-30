@@ -120,8 +120,11 @@ http://127.0.0.1:8318/v0/resource/plugins/claude-weekly-share/index.html
 | `metering_mode` | `official_percentage_delta` | 默认增量估算；`official_weekly_share` 为严格拒绝模式 |
 | `settle_delay` | `2s` | 请求结束后等待再读官方用量，范围 0 至 30 秒；不能保证读数完全更新 |
 | `data_dir` | `plugins/data/claude-weekly-share` | 建议使用绝对路径；运行时不可更改 |
+| `settle_timeout` | `10s` | 采样延迟之后再等官方读数的上限，范围 0 至 5 分钟；等不到就按该请求的 Token 暂估，下次读数时校正 |
 | `poll_interval` | `5m` | 官方额度轮询，范围 1 分钟至 1 小时 |
+| `quota_min_interval` | `1m` | 每账户在此间隔内最多查询 2 次（一个请求窗口的前后各一次），范围 10 秒至轮询间隔；查询失败按此间隔倍增退避，上限为轮询间隔，并遵循 `Retry-After` |
 | `max_quota_age` | `15m` | 额度读数有效期，不小于轮询间隔 |
+| `fallback_headroom_percent` | `10` | 查询暂时失败时，仅当有效期内的上一次读数在周额度和五小时额度上都至少剩这么多个百分点，才沿用它继续路由 |
 
 `priority: 100` 是宿主插件顺序，不是份额比例。停用、卸载插件或绕过插件的调用不受其保护。
 

@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,26 @@ type credential struct {
 	Entry pluginapi.HostAuthFileEntry
 	Key   string
 	Label string
+}
+
+// quotaError is a stable error code plus the provider's own wait hint, if any.
+type quotaError struct {
+	code string
+	wait time.Duration
+}
+
+func (e *quotaError) Error() string { return e.code }
+
+// retryAfter reads a Retry-After header: delay seconds or an HTTP date.
+func retryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		return time.Duration(min(seconds, 24*3600)) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil && at.After(now) {
+		return at.Sub(now)
+	}
+	return 0
 }
 
 func accountKey(entry pluginapi.HostAuthFileEntry) (string, string, error) {
@@ -88,7 +109,7 @@ func fetchQuota(ctx context.Context, token, proxy string) (quotaDoc, error) {
 		return quotaDoc{}, errors.New("oauth_reauthentication_required")
 	}
 	if res.StatusCode == 429 {
-		return quotaDoc{}, errors.New("quota_endpoint_rate_limited")
+		return quotaDoc{}, &quotaError{"quota_endpoint_rate_limited", retryAfter(res.Header.Get("Retry-After"), time.Now())}
 	}
 	if res.StatusCode != 200 {
 		return quotaDoc{}, errors.New("quota_endpoint_unavailable")

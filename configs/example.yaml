@@ -11,7 +11,10 @@ plugins:
       metering_mode: "official_percentage_delta"
       data_dir: "/ABSOLUTE/PATH/TO/cps-data"
       poll_interval: "5m"
+      quota_min_interval: "1m"
       max_quota_age: "15m"
+      fallback_headroom_percent: 10
       settle_delay: "2s"
+      settle_timeout: "10s"
 # Do not enter subscription prices or an invented token/monetary capacity.
 # See docs/CLAUDE-QUOTA.md for the upstream attribution limitation.

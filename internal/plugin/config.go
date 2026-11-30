@@ -32,8 +32,13 @@ type Config struct {
 	SettleDelay           string           `yaml:"settle_delay" json:"settle_delay"`
 	SettleWait            time.Duration    `yaml:"-" json:"-"`
 	DataDir               string           `yaml:"data_dir" json:"-"`
+	SettleTimeout         string           `yaml:"settle_timeout" json:"settle_timeout"`
+	SettleLimit           time.Duration    `yaml:"-" json:"-"`
 	PollInterval          string           `yaml:"poll_interval" json:"poll_interval"`
+	QuotaMinInterval      string           `yaml:"quota_min_interval" json:"quota_min_interval"`
+	QuotaEvery            time.Duration    `yaml:"-" json:"-"`
 	MaxQuotaAge           string           `yaml:"max_quota_age" json:"max_quota_age"`
+	FallbackHeadroom      float64          `yaml:"fallback_headroom_percent" json:"fallback_headroom_percent"`
 	RequestReserveUSD     float64          `yaml:"request_reserve_usd" json:"request_reserve_usd"`
 	MaxInflightPerAccount int              `yaml:"max_inflight_per_account" json:"max_inflight_per_account"`
 	Prices                map[string]Price `yaml:"prices" json:"prices"`
@@ -43,7 +48,7 @@ type Config struct {
 }
 
 func ParseConfig(raw []byte) (Config, error) {
-	c := Config{MeteringMode: OfficialPercentageDelta, SettleDelay: "2s", DataDir: "plugins/data/claude-weekly-share", PollInterval: "5m", MaxQuotaAge: "15m", RequestReserveUSD: 0.5, MaxInflightPerAccount: 1, Prices: map[string]Price{}}
+	c := Config{MeteringMode: OfficialPercentageDelta, SettleDelay: "2s", SettleTimeout: "10s", DataDir: "plugins/data/claude-weekly-share", PollInterval: "5m", QuotaMinInterval: "1m", MaxQuotaAge: "15m", FallbackHeadroom: 10, RequestReserveUSD: 0.5, MaxInflightPerAccount: 1, Prices: map[string]Price{}}
 	if e := yaml.Unmarshal(raw, &c); e != nil {
 		return c, errors.New("invalid_plugin_config")
 	}
@@ -61,6 +66,17 @@ func ParseConfig(raw []byte) (Config, error) {
 	c.PollEvery, e = time.ParseDuration(c.PollInterval)
 	if e != nil || c.PollEvery < time.Minute || c.PollEvery > time.Hour {
 		return c, errors.New("poll_interval_must_be_1m_to_1h")
+	}
+	c.SettleLimit, e = time.ParseDuration(c.SettleTimeout)
+	if e != nil || c.SettleLimit < 0 || c.SettleLimit > 5*time.Minute {
+		return c, errors.New("settle_timeout_must_be_0s_to_5m")
+	}
+	c.QuotaEvery, e = time.ParseDuration(c.QuotaMinInterval)
+	if e != nil || c.QuotaEvery < 10*time.Second || c.QuotaEvery > c.PollEvery {
+		return c, errors.New("quota_min_interval_must_be_10s_to_poll_interval")
+	}
+	if math.IsNaN(c.FallbackHeadroom) || c.FallbackHeadroom < 0 || c.FallbackHeadroom > 100 {
+		return c, errors.New("fallback_headroom_percent_must_be_0_to_100")
 	}
 	c.MaxAge, e = time.ParseDuration(c.MaxQuotaAge)
 	if e != nil || c.MaxAge < c.PollEvery || c.MaxAge > 24*time.Hour {

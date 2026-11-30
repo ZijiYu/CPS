@@ -2,8 +2,6 @@ package plugin
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"github.com/ZijiYu/CPS/internal/ledger"
 	"github.com/ZijiYu/CPS/internal/weekly"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -12,6 +10,7 @@ import (
 )
 
 func (r *Runtime) percentageViews(views []ledger.View, cfg Config) {
+	now := time.Now()
 	for i := range views {
 		v := &views[i]
 		v.Budget = 0
@@ -28,6 +27,7 @@ func (r *Runtime) percentageViews(views []ledger.View, cfg Config) {
 		used := float64(p.Used) / 1e6
 		if reason != "quota_unknown" {
 			v.LocalUsedPercent = &used
+			v.LocalProvisionalPercent = float64(p.Provisional) / 1e6
 		}
 		v.Reason = reason
 		v.Usage.Requests = p.Requests
@@ -38,7 +38,10 @@ func (r *Runtime) percentageViews(views []ledger.View, cfg Config) {
 		switch {
 		case v.Paused:
 			v.Reason = "paused"
-		case v.LastError != "":
+		case v.LastError != "" && !(transientQuota(v.LastError) && cfg.standIn(quotaDoc{Weekly: window{&v.ProviderUsed, &v.ResetAt}, Five: window{v.FiveHourUsed, v.FiveHourReset}}, v.ObservedAt, now)):
+			// A failed quota read alone does not stop an account whose last
+			// snapshot is still fresh and has room; guardPercentage applies
+			// the same rule to the exact snapshot it uses.
 			v.Reason = v.LastError
 		case v.Period == "":
 			v.Reason = "quota_unknown"
@@ -79,34 +82,6 @@ func (r *Runtime) pickPercentage(req pluginapi.SchedulerPickRequest) pluginapi.S
 	}
 	return deny
 }
-func (r *Runtime) readPercentage(ctx context.Context, c credential) (quotaDoc, error) {
-	if c.Entry.Disabled || c.Entry.Unavailable {
-		return quotaDoc{}, errors.New("account_unavailable")
-	}
-	raw, err := r.host("host.auth.get", map[string]string{"auth_index": c.Entry.AuthIndex})
-	var auth struct {
-		JSON map[string]any `json:"json"`
-	}
-	if err != nil || json.Unmarshal(raw, &auth) != nil {
-		return quotaDoc{}, errors.New("credential_unavailable")
-	}
-	token, _ := auth.JSON["access_token"].(string)
-	if token == "" {
-		return quotaDoc{}, errors.New("oauth_token_missing")
-	}
-	proxy, _ := auth.JSON["proxy_url"].(string)
-	q, err := r.quotaReader(ctx, token, proxy)
-	if err != nil {
-		return q, err
-	}
-	if err = r.store.Observe(c.Key, c.Label, *q.Weekly.Reset, *q.Weekly.Used, q.Five.Used, q.Five.Reset, time.Now()); err != nil {
-		return q, err
-	}
-	if err = r.weekly.Observe(c.Key, *q.Weekly.Reset, *q.Weekly.Used, time.Now()); err != nil {
-		return q, err
-	}
-	return q, nil
-}
 func (r *Runtime) guardPercentage(req pluginapi.RequestInterceptRequest, c credential, id string) pluginapi.RequestInterceptResponse {
 	selection := meta(req.Metadata, "selection_id")
 	if req.RequestID == "" || selection == "" || r.weekly == nil {
@@ -116,9 +91,10 @@ func (r *Runtime) guardPercentage(req pluginapi.RequestInterceptRequest, c crede
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	q, err := r.readPercentage(ctx, c)
-	if err != nil {
-		_ = r.store.MarkError(c.Key, err.Error())
+	// Usually the cached snapshot. When the provider cannot be asked, a fresh
+	// enough snapshot with headroom keeps the account serving.
+	q, at, err := r.quota(ctx, c, time.Time{})
+	if err != nil && !(transientQuota(err.Error()) && r.config().standIn(q, at, time.Now())) {
 		return terminated(err.Error(), true)
 	}
 	if *q.Weekly.Used >= 100 || (q.Five.Used != nil && *q.Five.Used >= 100) {
@@ -130,7 +106,11 @@ func (r *Runtime) guardPercentage(req pluginapi.RequestInterceptRequest, c crede
 	}
 	return pluginapi.RequestInterceptResponse{}
 }
-func (r *Runtime) scheduleSnapshot(key string) {
+
+// scheduleSettle closes the attempt an account completed, once its snapshot is
+// due: from a provider read if the gate lets one through within
+// settle_timeout, otherwise from the attempt's own token receipt.
+func (r *Runtime) scheduleSettle(key string, due time.Time) {
 	r.mu.Lock()
 	ctx := r.ctx
 	if ctx == nil || ctx.Err() != nil {
@@ -141,30 +121,44 @@ func (r *Runtime) scheduleSnapshot(key string) {
 	r.mu.Unlock()
 	go func() {
 		defer r.wg.Done()
-		timer := time.NewTimer(r.config().SettleWait)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		r.mu.RLock()
-		var c credential
-		found := false
-		for _, candidate := range r.creds {
-			if candidate.Key == key && !candidate.Entry.Disabled && !candidate.Entry.Unavailable {
-				c = candidate
-				found = true
-				break
+		cfg := r.config()
+		deadline := due.Add(cfg.SettleLimit)
+		for next := due; ; {
+			timer := time.NewTimer(time.Until(next))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
-		}
-		r.mu.RUnlock()
-		if !found {
-			_ = r.store.MarkError(key, "credential_unavailable")
-			return
-		}
-		if _, err := r.readPercentage(ctx, c); err != nil {
-			_ = r.store.MarkError(key, err.Error())
+			r.mu.RLock()
+			var c credential
+			found := false
+			for _, candidate := range r.creds {
+				if candidate.Key == key && !candidate.Entry.Disabled && !candidate.Entry.Unavailable {
+					c = candidate
+					found = true
+					break
+				}
+			}
+			r.mu.RUnlock()
+			if !found {
+				_ = r.store.MarkError(key, "credential_unavailable")
+			} else if _, at, err := r.quota(ctx, c, due); err == nil && !at.Before(due) {
+				return // that snapshot settled the attempt
+			}
+			// Wait for the gate only if it opens before the deadline.
+			now := time.Now()
+			next = r.gate(key).opensAt(cfg.QuotaEvery)
+			if next.Before(now.Add(time.Second)) {
+				next = now.Add(time.Second)
+			}
+			if !found || next.After(deadline) {
+				if _, err := r.weekly.SettleLocal(key, 0, now); err != nil {
+					_ = r.store.MarkError(key, err.Error())
+				}
+				return
+			}
 		}
 	}()
 }

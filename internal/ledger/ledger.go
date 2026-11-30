@@ -82,6 +82,8 @@ type View struct {
 	Reason            string   `json:"reason"`
 	LocalUsedPercent  *float64 `json:"local_used_percent"`
 	LocalLimitPercent float64  `json:"local_limit_percent"`
+	// Part of LocalUsedPercent that is a token estimate awaiting a snapshot.
+	LocalProvisionalPercent float64 `json:"local_provisional_percent"`
 }
 
 type Store struct{ db *bolt.DB }
@@ -221,6 +223,17 @@ func (s *Store) Observe(id, label string, reset time.Time, used float64, five *f
 		a.LastError = ""
 		return put(tx, accounts, id, a)
 	})
+}
+
+// Account returns the stored summary and last provider evidence of one account.
+func (s *Store) Account(id string) (Account, error) {
+	var a Account
+	err := s.db.View(func(tx *bolt.Tx) error {
+		var e error
+		a, e = getAccount(tx, id)
+		return e
+	})
+	return a, err
 }
 
 func (s *Store) MarkError(id, code string) error {

@@ -133,3 +133,110 @@ func TestEarlyBackgroundReadCannotShortenSettlementDelay(t *testing.T) {
 		t.Fatal(p, reason)
 	}
 }
+
+// begin, tokens, complete: one request window that ended at `at`.
+func window(t *testing.T, s *Store, id string, before float64, input int64, at time.Time) {
+	t.Helper()
+	if err := s.Begin(Attempt{ID: id, Account: "a", RequestID: "r" + id, SelectionID: "s" + id, AuthID: "auth", Before: before}, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tokens("s"+id, "auth", "receipt"+id, input, 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompleteAfter("r"+id, 2*time.Second, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLocalSettlementIsProvisionalUntilTheNextSnapshot(t *testing.T) {
+	now := time.Now()
+	reset := now.Add(time.Hour)
+	s, err := Open(filepath.Join(t.TempDir(), "weekly.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Observe("a", reset, 20, now)
+	// One window settled by the provider gives this period its rate:
+	// 3 points for 300k input tokens.
+	window(t, s, "1", 20, 300_000, now)
+	if closed, _ := s.SettleLocal("a", 10*time.Second, now.Add(5*time.Second)); closed {
+		t.Fatal("settled locally before the grace period ended")
+	}
+	if err = s.Observe("a", reset, 23, now.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Two windows without a snapshot are charged by token weight and release
+	// the account each time.
+	now = now.Add(time.Minute)
+	window(t, s, "2", 23, 100_000, now)
+	if _, reason, _ := s.Read("a", now); reason != "usage_unconfirmed" {
+		t.Fatal(reason)
+	}
+	if closed, err := s.SettleLocal("a", 10*time.Second, now.Add(12*time.Second)); !closed || err != nil {
+		t.Fatal("not settled locally after the grace period", err)
+	}
+	window(t, s, "3", 23, 200_000, now.Add(20*time.Second))
+	if closed, _ := s.SettleLocal("a", 0, now.Add(22*time.Second)); !closed {
+		t.Fatal("second window not settled locally")
+	}
+	p, reason, _ := s.Read("a", now)
+	if p.Used != 6_000_000 || p.Provisional != 3_000_000 || p.Requests != 3 || p.Local != 2 || reason != "ready" {
+		t.Fatal(p, reason)
+	}
+	// A snapshot read before the last window was due settles nothing, and a
+	// lower read is never turned into a refund.
+	s.Observe("a", reset, 30, now.Add(21*time.Second))
+	s.Observe("a", reset, 22, now.Add(time.Minute))
+	if p, _, _ = s.Read("a", now); p.Used != 6_000_000 || !p.SpanOpen {
+		t.Fatal("span closed without usable evidence", p)
+	}
+	// The next good snapshot replaces both estimates with the delta since the
+	// snapshot the span started from; later idle growth is free again.
+	s.Observe("a", reset, 25, now.Add(2*time.Minute))
+	s.Observe("a", reset, 60, now.Add(3*time.Minute))
+	p, _, _ = s.Read("a", now)
+	if p.Used != 5_000_000 || p.Provisional != 0 || p.SpanOpen || p.Requests != 3 {
+		t.Fatal(p)
+	}
+	// The trued-up span joined the evidence: 5 points for 600k tokens.
+	window(t, s, "4", 60, 120_000, now.Add(4*time.Minute))
+	s.SettleLocal("a", 0, now.Add(5*time.Minute))
+	if p, _, _ = s.Read("a", now); p.Provisional != 1_000_000 {
+		t.Fatal("rate did not include the reconciled span", p)
+	}
+}
+
+func TestSpanClosesWithTheNextProviderSettledWindowAndEarlyRateIsNotTrusted(t *testing.T) {
+	now := time.Now()
+	reset := now.Add(time.Hour)
+	s, err := Open(filepath.Join(t.TempDir(), "weekly.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Observe("a", reset, 20, now)
+	// 1 point observed for 1k tokens is a reporting step, not a rate.
+	window(t, s, "1", 20, 1_000, now)
+	s.Observe("a", reset, 21, now.Add(3*time.Second))
+	window(t, s, "2", 21, 500_000, now.Add(10*time.Second))
+	s.SettleLocal("a", 0, now.Add(13*time.Second))
+	p, _, _ := s.Read("a", now)
+	if p.Used != 1_000_000 || p.Provisional != 0 || !p.SpanOpen {
+		t.Fatal("untrusted rate was charged", p)
+	}
+	// A snapshot during the next running window cannot be split; the window's
+	// own snapshot then covers the span and itself in one delta.
+	window(t, s, "3", 21, 100_000, now.Add(20*time.Second))
+	s.Observe("a", reset, 24, now.Add(21*time.Second))
+	if p, _, _ = s.Read("a", now); p.Used != 1_000_000 {
+		t.Fatal("span reconciled under a pending window", p)
+	}
+	if err = s.Observe("a", reset, 26, now.Add(30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p, reason, _ := s.Read("a", now)
+	if p.Used != 6_000_000 || p.Requests != 3 || p.SpanOpen || reason != "ready" {
+		t.Fatal(p, reason)
+	}
+}

@@ -32,13 +32,14 @@ type Runtime struct {
 	wake          chan struct{}
 	wg            sync.WaitGroup
 	pollMu        sync.Mutex
-	quotaPoll     map[string]time.Time
+	gateMu        sync.Mutex
+	gates         map[string]*quotaGate
 	quotaReader   func(context.Context, string, string) (quotaDoc, error)
 	lastPollError string
 }
 
 func New(host HostCall) *Runtime {
-	return &Runtime{host: host, creds: map[string]credential{}, wake: make(chan struct{}, 1), quotaPoll: map[string]time.Time{}, quotaReader: fetchQuota}
+	return &Runtime{host: host, creds: map[string]credential{}, wake: make(chan struct{}, 1), gates: map[string]*quotaGate{}, quotaReader: fetchQuota}
 }
 func (r *Runtime) Close() {
 	r.mu.Lock()
@@ -188,44 +189,20 @@ func (r *Runtime) Refresh(ctx context.Context) error {
 	if len(groups) == 0 {
 		return nil
 	}
+	cfg := r.config()
 	credentialPending := false
 	for _, c := range groups {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		raw, e := r.host("host.auth.get", map[string]string{"auth_index": c.Entry.AuthIndex})
-		var auth struct {
-			JSON map[string]any `json:"json"`
-		}
-		if e != nil || json.Unmarshal(raw, &auth) != nil {
-			_ = r.store.MarkError(c.Key, "credential_unavailable")
+		// quota throttles the external read per account and records failures.
+		if _, _, e := r.quota(ctx, c, time.Time{}); e != nil && (e.Error() == "credential_unavailable" || e.Error() == "oauth_token_missing") {
 			credentialPending = true
-			continue
 		}
-		token, _ := auth.JSON["access_token"].(string)
-		if token == "" {
-			_ = r.store.MarkError(c.Key, "oauth_token_missing")
-			credentialPending = true
-			continue
-		}
-		proxy, _ := auth.JSON["proxy_url"].(string)
-		if time.Since(r.quotaPoll[c.Key]) < time.Minute {
-			continue
-		}
-		r.quotaPoll[c.Key] = time.Now()
-		q, e := r.quotaReader(ctx, token, proxy)
-		token = ""
-		if e != nil {
-			_ = r.store.MarkError(c.Key, e.Error())
-			continue
-		}
-		if e = r.store.Observe(c.Key, c.Label, *q.Weekly.Reset, *q.Weekly.Used, q.Five.Used, q.Five.Reset, time.Now()); e != nil {
-			_ = r.store.MarkError(c.Key, "quota_snapshot_rejected")
-		}
+		// A completed attempt nobody settled (restart, lost snapshot) must not
+		// hold its account past settle_timeout.
 		if r.weekly != nil {
-			if e = r.weekly.Observe(c.Key, *q.Weekly.Reset, *q.Weekly.Used, time.Now()); e != nil {
-				_ = r.store.MarkError(c.Key, e.Error())
-			}
+			_, _ = r.weekly.SettleLocal(c.Key, cfg.SettleLimit, time.Now())
 		}
 	}
 	r.mu.Lock()
@@ -270,12 +247,13 @@ func (r *Runtime) Handle(method string, raw []byte) (any, error) {
 			_ = r.store.Freeze(req.RequestID, time.Now())
 		}
 		if r.weekly != nil {
-			keys, e := r.weekly.CompleteAfter(req.RequestID, r.config().SettleWait, time.Now())
+			now, wait := time.Now(), r.config().SettleWait
+			keys, e := r.weekly.CompleteAfter(req.RequestID, wait, now)
 			if e != nil {
 				return nil, e
 			}
 			for _, key := range keys {
-				r.scheduleSnapshot(key)
+				r.scheduleSettle(key, now.Add(wait))
 			}
 		}
 		return map[string]any{}, nil
@@ -299,7 +277,7 @@ func (r *Runtime) Handle(method string, raw []byte) (any, error) {
 }
 
 func registration() any {
-	return map[string]any{"schema_version": 6, "metadata": pluginapi.Metadata{Name: ID, Version: Version, Author: "ZijiYu", GitHubRepository: "https://github.com/ZijiYu/CPS", ConfigFields: []pluginapi.ConfigField{{Name: "data_dir", Type: "string", Description: "Persistent ledger directory. Change only with the service stopped."}, {Name: "poll_interval", Type: "string", Description: "Background quota polling, default 5m."}, {Name: "max_quota_age", Type: "string", Description: "Pause routing when quota evidence is older than this."}, {Name: "request_reserve_usd", Type: "number", Description: "Equivalent USD reserved before every upstream attempt. Not subscription billing."}, {Name: "max_inflight_per_account", Type: "integer", Description: "Maximum simultaneous local attempts on one account."}}}, "capabilities": map[string]bool{"scheduler": true, "request_interceptor": true, "request_lifecycle_plugin": true, "usage_plugin": true, "management_api": true}}
+	return map[string]any{"schema_version": 6, "metadata": pluginapi.Metadata{Name: ID, Version: Version, Author: "ZijiYu", GitHubRepository: "https://github.com/ZijiYu/CPS", ConfigFields: []pluginapi.ConfigField{{Name: "data_dir", Type: "string", Description: "Persistent ledger directory. Change only with the service stopped."}, {Name: "poll_interval", Type: "string", Description: "Background quota polling, default 5m."}, {Name: "quota_min_interval", Type: "string", Description: "Per account, at most one before/after pair of quota reads in this interval, default 1m. Failed reads back off from it."}, {Name: "max_quota_age", Type: "string", Description: "Pause routing when quota evidence is older than this."}, {Name: "fallback_headroom_percent", Type: "number", Description: "When a quota read fails, keep routing on the last snapshot only if both windows had this much room left, default 10."}, {Name: "settle_timeout", Type: "string", Description: "After a request, wait this long for a quota read before settling it from its token receipt, default 10s."}, {Name: "request_reserve_usd", Type: "number", Description: "Equivalent USD reserved before every upstream attempt. Not subscription billing."}, {Name: "max_inflight_per_account", Type: "integer", Description: "Maximum simultaneous local attempts on one account."}}}, "capabilities": map[string]bool{"scheduler": true, "request_interceptor": true, "request_lifecycle_plugin": true, "usage_plugin": true, "management_api": true}}
 }
 func (r *Runtime) pick(req pluginapi.SchedulerPickRequest) pluginapi.SchedulerPickResponse {
 	claude := req.Provider == "claude"
