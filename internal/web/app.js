@@ -2,7 +2,40 @@
 (() => {
   const $ = id => document.getElementById(id);
   const base = '/v0/management/plugins/claude-weekly-share/';
-  let key = '', snapshot = null, refreshing = false;
+  let snapshot = null, refreshing = false, reconnectPending = false, rejectedKey = '';
+  const expiredSession = '控制台登录已失效，请返回 VibeProxy／CPAMC 控制台重新登录。';
+
+  // CPAMC's current v2 persisted-session format (MIT-licensed management UI).
+  // Read only: the console remains the sole owner of login and key storage.
+  function consoleKey() {
+    try {
+      if (localStorage.getItem('isLoggedIn') !== 'true') return '';
+      const raw = localStorage.getItem('cli-proxy-auth');
+      const prefix = 'enc::v2::';
+      if (!raw || raw.length > 65536 || !raw.startsWith(prefix)) return '';
+      const mask = new TextEncoder().encode('cli-proxy-api-webui::secure-storage|' + location.host);
+      const encoded = atob(raw.slice(prefix.length));
+      const decoded = Uint8Array.from(encoded, (ch, i) => ch.charCodeAt(0) ^ mask[i % mask.length]);
+      const state = JSON.parse(new TextDecoder().decode(decoded)).state;
+      if (!state || state.rememberPassword !== true || typeof state.apiBase !== 'string') return '';
+      const server = new URL(state.apiBase);
+      if (server.origin !== location.origin || server.username || server.password || server.pathname !== '/' || server.search || server.hash) return '';
+      return typeof state.managementKey === 'string' ? state.managementKey.trim() : '';
+    } catch { return ''; }
+  }
+  class ConsoleSessionError extends Error {}
+  function requireConsole(note = '请在 VibeProxy／CPAMC 控制台登录并勾选“记住密码”，本页会自动复用该会话。') {
+    snapshot = null;
+    $('dashboard').hidden = true;
+    $('login').hidden = false;
+    $('connection-note').textContent = note;
+    $('accounts').replaceChildren();
+    $('events').replaceChildren();
+    $('settings').replaceChildren();
+    if ($('account-dialog').open) $('account-dialog').close();
+    $('account-form').reset();
+    message('');
+  }
   const labels = {official_share_attribution_unavailable:'官方份额无法独立计量',ready:'预算可用',paused:'已暂停',budget_not_configured:'待设置预算',quota_unknown:'等待额度证据',quota_stale:'额度证据过期',awaiting_weekly_reset:'等待周重置确认',provider_weekly_exhausted:'账户周额度耗尽',provider_five_hour_exhausted:'五小时额度耗尽',usage_unconfirmed:'用量待确认',reservation_overrun:'单次预占不足',local_budget_exhausted:'个人周预算用尽',insufficient_reservation_budget:'剩余不足预占',weekly_reset_unconfirmed:'周周期变化待确认',oauth_reauthentication_required:'需要重新登录',quota_endpoint_rate_limited:'额度查询被限流',quota_network_error:'额度查询网络错误',quota_endpoint_unavailable:'额度查询暂不可用',quota_read_failed:'额度查询读取失败',quota_snapshot_rejected:'额度读数被拒绝',credential_unavailable:'凭证不可用'};
   const eventLabels = {weekly_reset:'已确认周重置，开启新周账本',settings:'已更新预算或暂停设置，保留本周账目',reservation_overrun:'实际成本超过单次预占，本周期暂停',usage_unconfirmed:'请求结束但用量未结算，保留预占'};
   const usd = n => '$' + (Number(n || 0)/1e6).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:6});
@@ -10,10 +43,14 @@
   function node(tag, cls, text) { const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n; }
   function message(text,error=false) { $('message').textContent=text;$('message').className=error?'error':''; }
   async function api(path,body) {
+    const key = consoleKey();
+    if (!key || key===rejectedKey) { requireConsole(key?expiredSession:undefined); throw new ConsoleSessionError(); }
     const headers={Authorization:'Bearer '+key};if(body)headers['Content-Type']='application/json';
     const res=await fetch(base+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',redirect:'error'});
-    if(!res.ok){if(res.status===401){disconnect();throw new Error('管理密钥无效或已失效。');}throw new Error('操作失败（HTTP '+res.status+'），请检查插件状态和服务端日志。');}
-    return res.json();
+    if(!res.ok){if(res.status===401||res.status===403){rejectedKey=key;requireConsole(expiredSession);throw new ConsoleSessionError(expiredSession);}throw new Error('操作失败（HTTP '+res.status+'），请检查插件状态和服务端日志。');}
+    const data=await res.json();
+    if(key!==consoleKey()){requireConsole();throw new ConsoleSessionError();}
+    return data;
   }
   function metric(label,value) {const d=node('div');d.append(node('span','metric-label',label),node('div','metric-value',value));return d;}
   function render() {
@@ -44,16 +81,17 @@
     $('login').hidden=true;$('dashboard').hidden=false;
     if(data.roster_error)message('账户列表暂时不可读取：'+data.roster_error,true);
   }
-  async function load(){if(!key||refreshing)return;refreshing=true;try{snapshot=await api('status');render();}catch(e){message(e.message,true);}finally{refreshing=false;}}
+  async function load(){if(refreshing){reconnectPending=true;return;}const key=consoleKey();if(!key||key===rejectedKey){requireConsole(key?expiredSession:undefined);return;}refreshing=true;try{snapshot=await api('status');render();}catch(e){if(e instanceof ConsoleSessionError)requireConsole(e.message||undefined);else message(e.message,true);}finally{refreshing=false;if(reconnectPending){reconnectPending=false;setTimeout(load,0);}}}
   function edit(a){const official=snapshot.metering!=='calibrated_api_equivalent_estimate';$('capacity-fields').hidden=official;$('capacity').required=!official;$('dialog-message').textContent='';$('account-id').value=a.id;$('account-name').textContent=a.id;$('label').value=a.label;$('capacity').value=a.capacity_microusd/1e6;$('paused').checked=a.paused;preview();$('account-dialog').showModal();}
   function preview(){$('budget-preview').textContent='个人周预算 = '+usd(Number($('capacity').value)*1e6*0.1)+' API 等价成本（10%）。';}
-  function disconnect(){key='';snapshot=null;$('management-key').value='';$('dashboard').hidden=true;$('login').hidden=false;$('accounts').replaceChildren();$('events').replaceChildren();$('settings').replaceChildren();}
-  $('connect-form').addEventListener('submit',async e=>{e.preventDefault();key=$('management-key').value.trim();$('management-key').value='';message('');await load();});
-  $('disconnect').addEventListener('click',disconnect);
+  $('retry-connection').addEventListener('click',()=>{rejectedKey='';load();});
+  window.addEventListener('storage',event=>{if(event.key===null||event.key==='cli-proxy-auth'||event.key==='isLoggedIn'){rejectedKey='';if(!consoleKey())requireConsole();load();}});
+  window.addEventListener('focus',load);
   $('capacity').addEventListener('input',preview);
   $('cancel-dialog').addEventListener('click',()=>$('account-dialog').close());
   $('account-form').addEventListener('submit',async e=>{e.preventDefault();const button=$('save-account');button.disabled=true;try{const body={id:$('account-id').value,label:$('label').value,paused:$('paused').checked};if(snapshot.metering==='calibrated_api_equivalent_estimate')body.weekly_capacity_usd=Number($('capacity').value);await api('account',body);$('account-dialog').close();message('设置已保存，本周已用账目保持不变。');await load();}catch(error){$('dialog-message').textContent=error.message;}finally{button.disabled=false;}});
   $('refresh').addEventListener('click',async()=>{try{await api('refresh',{});message('已排队刷新。上游额度查询最多每分钟一次；后台会自动更新。');}catch(e){message(e.message,true);}});
   $('export').addEventListener('click',async()=>{try{const data=await api('export');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=node('a');a.href=url;a.download='cps-weekly-ledger.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){message(e.message,true);}});
   setInterval(load,15000);
+  load();
 })();

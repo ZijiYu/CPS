@@ -1,5 +1,5 @@
 GO ?= go
-VERSION ?= 0.1.1
+VERSION ?= 0.1.2
 GOOS ?= $(shell $(GO) env GOOS)
 GOARCH ?= $(shell $(GO) env GOARCH)
 EXT := so

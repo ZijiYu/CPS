@@ -6,6 +6,8 @@
 Authorization: Bearer <CPA_MANAGEMENT_KEY>
 ```
 
+0.1.2 的网页自动从同源 CPAMC 当前 v2 已保存登录中取得管理密钥，不再提供独立输入框。它不会取消上述服务端鉴权，也不会另外保存管理密钥。缺少会话或收到 401/403 时，返回原控制台登录；控制台退出后清空插件视图。
+
 资源页 `/v0/resource/plugins/claude-weekly-share/index.html`、`app.js`、`style.css` 仅包含静态文件，不包含账户数据。资源路径不能执行设置或刷新操作。
 
 ## GET status

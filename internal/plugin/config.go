@@ -15,7 +15,7 @@ import (
 
 const ID = "claude-weekly-share"
 
-var Version = "0.1.1"
+var Version = "0.1.2"
 
 const OfficialWeeklyShare = "official_weekly_share"
 const OfficialPercentageDelta = "official_percentage_delta"

@@ -100,10 +100,16 @@ Linux 使用 `plugins/linux/amd64/` 或 `plugins/linux/arm64/` 及 `.so`。把 [
 启用插件的测试实例可在 CPAMC →「Claude 周份额」打开，或访问：
 
 ```text
-http://127.0.0.1:8318/v0/resource/plugins/claude-weekly-share/index.html
+http://localhost:8318/v0/resource/plugins/claude-weekly-share/index.html
 ```
 
-独立 CPA 常用端口为 8317，以实际配置为准。管理密钥只保存在当前页面内存，刷新页面后需重新输入。
+独立 CPA 常用端口为 8317，以实际配置为准。0.1.2 移除了插件独立的管理密钥输入框，自动复用同源 VibeProxy／CPAMC 已保存的登录会话；刷新插件页面也会自动连接。
+
+首次使用请在原控制台登录并勾选「记住密码」，然后从菜单打开本插件。未登录、会话失效或未保存登录时，本页只提供返回原控制台的入口，不要求在插件重复输入密钥。控制台退出登录后，插件会清空页面中的账户数据并断开。
+
+会话绑定浏览器和网站地址：`localhost:8318` 与 `127.0.0.1:8318` 属于不同来源。VibeProxy 的 Open Dashboard 默认使用 `localhost`，建议始终从该控制台菜单进入。跨来源部署目前没有认证桥接，需在插件所在来源的控制台完成登录。
+
+插件仅只读复用 CPAMC 当前 v2 会话，不另存密钥，不把密钥放入 URL、静态页面或导出数据；后台 Management API 仍由宿主验证管理密钥。已停用或被 CPAMC 淘汰的旧版登录记录不会被恢复。
 
 页面将以下信息分开：
 
@@ -154,7 +160,7 @@ python3 scripts/compat_smoke.py --version 8.0.56 --version 8.1.7 \
 npm ci
 npx playwright install chromium
 npm run test:ui
-make package VERSION=0.1.1
+make package VERSION=0.1.2
 ```
 
 已有 Chrome 可设置 `CPS_CHROME` 为其可执行文件路径。Linux 的扩展名改为 `.so`。

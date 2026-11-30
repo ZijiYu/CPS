@@ -6,9 +6,9 @@
 <main>
   <section class="hero"><div><span class="eyebrow">每账户 · 每周 · 个人份额</span><h1>把自己的用量，记清楚。</h1><p>本地采样估算达到 10% 后切换，确认周重置后自动恢复。</p></div><div class="share"><strong>10<span>%</span></strong><span id="share-caption">官方周额度的目标上限</span></div></section>
   <div class="notice"><strong id="metering-title">官方周使用率增量 · 保守估算</strong><span id="metering-description">按本地请求前后官方周使用率的增量累计，达到 10 个百分点后切换。并发他人用量、统计延迟和读数精度会造成误差，单次请求可能越过 10%。</span></div>
-  <section id="login" class="login"><form id="connect-form"><label for="management-key">CPA 管理密钥</label><div class="inline"><input id="management-key" type="password" required autocomplete="off" placeholder="与 CPAMC 相同的管理密钥"><button class="primary" type="submit">连接管理后台</button></div><p class="muted">仅保存在当前页面内存中；刷新页面后需重新输入。</p></form></section>
+  <section id="login" class="login"><p id="connection-note" class="muted">正在复用 VibeProxy／CPAMC 控制台登录状态…</p><div class="actions"><a href="/management.html#/plugin-pages/claude-weekly-share/0" target="_top">打开 VibeProxy／CPAMC 控制台</a><button id="retry-connection" type="button">重新连接</button></div></section>
   <section id="dashboard" hidden>
-    <div class="toolbar"><div><h2>账户与本周份额</h2><p id="summary" class="muted"></p></div><div class="actions"><button id="refresh" type="button">刷新额度证据</button><button id="export" type="button">导出账本概览</button><button id="disconnect" type="button">断开</button></div></div>
+    <div class="toolbar"><div><h2>账户与本周份额</h2><p id="summary" class="muted"></p></div><div class="actions"><button id="refresh" type="button">刷新额度证据</button><button id="export" type="button">导出账本概览</button><a href="/management.html#/plugin-pages/claude-weekly-share/0" target="_top">返回控制台</a></div></div>
     <div id="accounts" class="accounts"></div>
     <div class="columns"><section class="panel"><h2>运行设置</h2><dl id="settings"></dl><a href="https://github.com/ZijiYu/CPS/blob/main/docs/CLAUDE-QUOTA.md" target="_blank" rel="noopener noreferrer">查看官方额度的数据边界 ↗</a></section><section class="panel"><h2>操作记录</h2><ul id="events" class="events"></ul></section></div>
     <p class="muted bottom">停止服务或关闭插件会停止保护。关闭这个页面不会停止后台记账与额度检查。</p>

@@ -1,6 +1,6 @@
 {
   "name": "cps-dashboard-checks",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "scripts": { "test:ui": "node scripts/ui_smoke.cjs" },
   "devDependencies": { "playwright": "1.65.1" }
