@@ -516,7 +516,11 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 		pollError := r.lastPollError
 		rosterCount := len(r.creds)
 		r.mu.RUnlock()
-		return jsonResponse(200, map[string]any{"version": Version, "share_percent": 10, "metering": cfg.MeteringMode, "official_share_supported": false, "local_share_used_percent": nil, "config": cfg, "accounts": views, "events": events, "roster_error": pollError, "roster_handles": rosterCount, "generated_at": time.Now().UTC()})
+		share, e := r.store.DefaultShare()
+		if e != nil {
+			return jsonResponse(503, map[string]string{"error": "ledger_read_failed"})
+		}
+		return jsonResponse(200, map[string]any{"version": Version, "share_percent": float64(share) / 1e6, "metering": cfg.MeteringMode, "official_share_supported": false, "local_share_used_percent": nil, "config": cfg, "accounts": views, "events": events, "roster_error": pollError, "roster_handles": rosterCount, "generated_at": time.Now().UTC()})
 	case "account":
 		if req.Method != "POST" {
 			break
@@ -529,9 +533,17 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 			Label    string   `json:"label"`
 			Capacity *float64 `json:"weekly_capacity_usd"`
 			Paused   bool     `json:"paused"`
+			Share    *float64 `json:"share_percent"` // absent keeps it, 0 follows the default
 		}
 		if json.Unmarshal(req.Body, &body) != nil {
 			return jsonResponse(400, map[string]string{"error": "invalid_json"})
+		}
+		var share int64
+		if body.Share != nil && *body.Share != 0 {
+			var e error
+			if share, e = Share(*body.Share); e != nil {
+				return jsonResponse(400, map[string]string{"error": e.Error()})
+			}
 		}
 		var amount int64
 		if r.config().MeteringMode != LegacyAPIBudget {
@@ -559,6 +571,35 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 			}
 		}
 		if e := r.store.ConfigureAccount(body.ID, body.Label, amount, body.Paused, time.Now()); e != nil {
+			return jsonResponse(400, map[string]string{"error": e.Error()})
+		}
+		if body.Share != nil {
+			if e := r.store.SetShare(body.ID, share, time.Now()); e != nil {
+				return jsonResponse(400, map[string]string{"error": e.Error()})
+			}
+		}
+		return jsonResponse(200, map[string]bool{"ok": true})
+	case "share":
+		if req.Method != "POST" {
+			break
+		}
+		if len(req.Body) > 8192 {
+			return jsonResponse(413, map[string]string{"error": "body_too_large"})
+		}
+		var body struct {
+			Share *float64 `json:"share_percent"`
+		}
+		if json.Unmarshal(req.Body, &body) != nil {
+			return jsonResponse(400, map[string]string{"error": "invalid_json"})
+		}
+		if body.Share == nil {
+			return jsonResponse(400, map[string]string{"error": "share_percent_required"})
+		}
+		share, e := Share(*body.Share)
+		if e == nil {
+			e = r.store.SetDefaultShare(share, time.Now())
+		}
+		if e != nil {
 			return jsonResponse(400, map[string]string{"error": e.Error()})
 		}
 		return jsonResponse(200, map[string]bool{"ok": true})

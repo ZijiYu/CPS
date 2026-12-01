@@ -47,6 +47,15 @@ type Config struct {
 	Reserve               int64            `yaml:"-" json:"-"`
 }
 
+// Share converts a weekly share given in percentage points, 0.1 to 100, to
+// the ledger's units.
+func Share(percent float64) (int64, error) {
+	if math.IsNaN(percent) || percent < 0.1 || percent > 100 {
+		return 0, errors.New("share_out_of_range")
+	}
+	return int64(math.Round(percent * 1e6)), nil
+}
+
 func ParseConfig(raw []byte) (Config, error) {
 	c := Config{MeteringMode: OfficialPercentageDelta, SettleDelay: "2s", SettleTimeout: "10s", DataDir: "plugins/data/claude-weekly-share", PollInterval: "5m", QuotaMinInterval: "1m", MaxQuotaAge: "15m", FallbackHeadroom: 10, RequestReserveUSD: 0.5, MaxInflightPerAccount: 1, Prices: map[string]Price{}}
 	if e := yaml.Unmarshal(raw, &c); e != nil {

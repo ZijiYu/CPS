@@ -13,8 +13,6 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-const Limit int64 = 10_000_000 // ten percentage points of the full weekly quota
-
 type Account struct {
 	ID, Period string
 	ResetAt    time.Time
@@ -194,7 +192,10 @@ func (s *Store) Observe(id string, reset time.Time, used float64, now time.Time)
 	})
 }
 func valid(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 100 }
-func (s *Store) Read(id string, now time.Time) (Period, string, error) {
+
+// Read returns the current period of an account and whether it may serve.
+// limit is the account's weekly share in the store's units.
+func (s *Store) Read(id string, limit int64, now time.Time) (Period, string, error) {
 	var p Period
 	reason := "quota_unknown"
 	err := s.db.View(func(tx *bolt.Tx) error {
@@ -210,7 +211,7 @@ func (s *Store) Read(id string, now time.Time) (Period, string, error) {
 		switch {
 		case !now.Before(a.ResetAt):
 			reason = "awaiting_weekly_reset"
-		case p.Used >= Limit:
+		case p.Used >= limit:
 			reason = "local_budget_exhausted"
 		case p.Pending != "":
 			reason = "usage_unconfirmed"
@@ -221,7 +222,10 @@ func (s *Store) Read(id string, now time.Time) (Period, string, error) {
 	})
 	return p, reason, err
 }
-func (s *Store) Begin(a Attempt, now time.Time) error {
+
+// Begin opens the single request window of an account, unless it has already
+// used limit this period.
+func (s *Store) Begin(a Attempt, limit int64, now time.Time) error {
 	if a.ID == "" || a.RequestID == "" || a.SelectionID == "" || a.AuthID == "" || !valid(a.Before) {
 		return errors.New("request_attribution_missing")
 	}
@@ -237,7 +241,7 @@ func (s *Store) Begin(a Attempt, now time.Time) error {
 		if !now.Before(account.ResetAt) {
 			return errors.New("awaiting_weekly_reset")
 		}
-		if p.Used >= Limit {
+		if p.Used >= limit {
 			return errors.New("local_budget_exhausted")
 		}
 		if p.Pending != "" {

@@ -179,3 +179,89 @@ func TestUnconfiguredStaleAndFiveHourExhaustedAreBlocked(t *testing.T) {
 		t.Fatal("five-hour exhaustion ignored")
 	}
 }
+
+func TestShareHasAStoredDefaultAndPerAccountOverride(t *testing.T) {
+	s, now := fixture(t)
+	if e := s.Observe("b", "Account B", now.Add(24*time.Hour), 50, nil, nil, now); e != nil {
+		t.Fatal(e)
+	}
+	s.ConfigureAccount("b", "", 10000, false, now)
+	view := func(id string) View {
+		t.Helper()
+		views, e := s.Views(100, time.Hour, now)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, v := range views {
+			if v.ID == id {
+				return v
+			}
+		}
+		t.Fatal("no view for", id)
+		return View{}
+	}
+	// Nothing set: ten percentage points, as before the setting existed.
+	if share, _ := s.DefaultShare(); share != DefaultShare || view("a").Budget != 1000 || view("a").LocalLimitPercent != 10 || view("a").SharePercent != nil {
+		t.Fatalf("wrong initial share: %d %+v", share, view("a"))
+	}
+	// The default moves every account that has no share of its own.
+	if e := s.SetDefaultShare(20_000_000, now); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.SetShare("b", 2_500_000, now); e != nil {
+		t.Fatal(e)
+	}
+	a, b := view("a"), view("b")
+	if a.Budget != 2000 || a.Limit != 20_000_000 || a.SharePercent != nil {
+		t.Fatalf("default not applied: %+v", a)
+	}
+	if b.Budget != 250 || b.LocalLimitPercent != 2.5 || b.SharePercent == nil || *b.SharePercent != 2.5 {
+		t.Fatalf("override not applied: %+v", b)
+	}
+	if share, _ := s.Share("b"); share != 2_500_000 {
+		t.Fatal("wrong share in force", share)
+	}
+	// The budget in force is what admits a reservation: 250 for b.
+	r := entry("r", 200)
+	r.AccountID = "b"
+	if e := s.Reserve(r, time.Hour, 2, now); e != nil {
+		t.Fatal(e)
+	}
+	r = entry("r2", 100)
+	r.AccountID = "b"
+	if s.Reserve(r, time.Hour, 2, now) == nil {
+		t.Fatal("reservation beyond the account's own share admitted")
+	}
+	// 0 returns an account to the default; renaming or pausing keeps its share.
+	s.SetShare("a", 5_000_000, now)
+	s.ConfigureAccount("a", "Renamed", 10000, false, now)
+	if view("a").Limit != 5_000_000 {
+		t.Fatal("account settings dropped the share")
+	}
+	s.SetShare("a", 0, now)
+	if view("a").Limit != 20_000_000 || view("a").SharePercent != nil {
+		t.Fatal("account did not return to the default")
+	}
+	for _, bad := range []int64{-1, 1, MinShare - 1, MaxShare + 1} {
+		if s.SetShare("a", bad, now) == nil || (bad != 0 && s.SetDefaultShare(bad, now) == nil) {
+			t.Fatal("accepted share", bad)
+		}
+	}
+	if s.SetDefaultShare(0, now) == nil || s.SetShare("missing", MinShare, now) == nil {
+		t.Fatal("accepted an empty default or an unknown account")
+	}
+	// The setting survives a restart.
+	path := s.db.Path()
+	s.Close()
+	s2, e := Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s2.Close()
+	if share, _ := s2.DefaultShare(); share != 20_000_000 {
+		t.Fatal("default share not persisted", share)
+	}
+	if share, _ := s2.Share("b"); share != 2_500_000 {
+		t.Fatal("account share not persisted", share)
+	}
+}

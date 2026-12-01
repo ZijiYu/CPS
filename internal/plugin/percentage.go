@@ -14,12 +14,11 @@ func (r *Runtime) percentageViews(views []ledger.View, cfg Config) {
 	for i := range views {
 		v := &views[i]
 		v.Budget = 0
-		v.LocalLimitPercent = 10
 		if r.weekly == nil {
 			v.Reason = "quota_unknown"
 			continue
 		}
-		p, reason, err := r.weekly.Read(v.ID, time.Now())
+		p, reason, err := r.weekly.Read(v.ID, v.Limit, time.Now())
 		if err != nil {
 			v.Reason = "ledger_read_failed"
 			continue
@@ -101,7 +100,11 @@ func (r *Runtime) guardPercentage(req pluginapi.RequestInterceptRequest, c crede
 		return terminated("provider_quota_exhausted", true)
 	}
 	a := weekly.Attempt{ID: reservationID(req.RequestID, selection, id), Account: c.Key, RequestID: req.RequestID, SelectionID: selection, AuthID: id, Before: *q.Weekly.Used}
-	if err = r.weekly.Begin(a, time.Now()); err != nil {
+	limit, err := r.store.Share(c.Key)
+	if err != nil {
+		return terminated("account_unavailable", true)
+	}
+	if err = r.weekly.Begin(a, limit, time.Now()); err != nil {
 		return terminated(err.Error(), true)
 	}
 	return pluginapi.RequestInterceptResponse{}

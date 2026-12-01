@@ -12,32 +12,45 @@ Authorization: Bearer <CPA_MANAGEMENT_KEY>
 
 ## GET status
 
-默认 `metering: official_percentage_delta`。每个账户的 `local_used_percent` 是采样窗口增量累计估算，`local_limit_percent: 10`，`reason` 表示可用、待结算或达到上限。`official_share_supported: false` 表示缺少精确独立官方归因，不代表估算功能停用。顶部 `local_share_used_percent` 不汇总多个账户，保持 null。
+默认 `metering: official_percentage_delta`。每个账户的 `local_used_percent` 是采样窗口增量累计估算，`local_limit_percent` 是该账户当前生效的周上限，`share_percent` 是该账户单独设置的上限（跟随默认值时为 null），`reason` 表示可用、待结算或达到上限。顶层 `share_percent` 是默认上限，初始为 10。`official_share_supported: false` 表示缺少精确独立官方归因，不代表估算功能停用。顶部 `local_share_used_percent` 不汇总多个账户，保持 null。
 
 可选严格模式 `metering: official_weekly_share` 时，账户原因是 `official_share_attribution_unavailable`，本地使用比例为 null。两种非金额模式的 `budget_microusd: 0` 均不能被当成官方容量。旧金额字段只用于历史兼容。
 
-显式旧模式返回 `metering: calibrated_api_equivalent_estimate`；其他公共字段包括 `version`、`share_percent: 10`、运行配置、账户列表、事件与生成时间。
+显式旧模式返回 `metering: calibrated_api_equivalent_estimate`；其他公共字段包括 `version`、`share_percent`、运行配置、账户列表、事件与生成时间。
 
-账户字段中，`provider_used_percent` 是**整个账户**的官方周使用率；`usage.spent_microusd` 是本代理的 API 等价已用；`budget_microusd` 是该账户校准容量的 10%。它们没有相同的测量含义。
+账户字段中，`provider_used_percent` 是**整个账户**的官方周使用率；`usage.spent_microusd` 是本代理的 API 等价已用；`budget_microusd` 是该账户校准容量乘以其生效份额（默认 10%）。它们没有相同的测量含义。
 
 `usage.reserved_microusd` 为尚未结算的预占。`reason` 是当前预算可用性原因，例如 `ready`、`local_budget_exhausted`、`usage_unconfirmed`、`quota_stale`。
 
 ## POST account
 
-官方模式只接受 `id`、`label`、`paused`；出现 `weekly_capacity_usd` 将返回 400。下面的容量参数仅适用于显式旧模式：
+官方模式只接受 `id`、`label`、`paused`、`share_percent`；出现 `weekly_capacity_usd` 将返回 400。下面的容量参数仅适用于显式旧模式：
 
 ```json
 {
   "id": "从 status.accounts[].id 取得的稳定账户摘要",
   "label": "账户 A",
   "weekly_capacity_usd": 100,
-  "paused": false
+  "paused": false,
+  "share_percent": 12.5
 }
 ```
+
+`share_percent` 是该账户自己的周上限，单位为百分点，范围 0.1 至 100。省略该字段保持原值，传 0 表示改回跟随默认上限。
 
 容量必须为 0 至 1,000,000；0 表示未配置可用预算。名称最多 80 字符。此操作保留当周已用和预占，写入一条审计事件。容量与暂停值为完整替换，调用方应发送当前所需的全部字段。
 
 没有清空当周计数或提前恢复已用份额的接口。
+
+## POST share
+
+设置默认周上限，作用于所有没有单独设置上限的账户：
+
+```json
+{ "share_percent": 20 }
+```
+
+范围 0.1 至 100，超出返回 400。此操作保留当周已用，写入一条审计事件；已用量达到新上限的账户会立即停用，调高则重新可用。
 
 ## POST refresh
 

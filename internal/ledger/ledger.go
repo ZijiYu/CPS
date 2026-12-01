@@ -16,13 +16,20 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-const ShareBPS int64 = 1000 // fixed 10% of a manually calibrated capacity
+// Shares are millionths of a percentage point, like the weekly store. An
+// account uses its own share if one was set and the stored default otherwise.
+const (
+	DefaultShare int64 = 10_000_000  // ten percentage points until changed
+	MinShare     int64 = 100_000     // 0.1
+	MaxShare     int64 = 100_000_000 // the whole weekly quota
+)
 
 type Account struct {
 	ID            string     `json:"id"`
 	Label         string     `json:"label"`
 	Capacity      int64      `json:"capacity_microusd"`
 	Paused        bool       `json:"paused"`
+	Share         int64      `json:"share_micropercent,omitempty"` // 0 follows the default
 	Period        string     `json:"period"`
 	ResetAt       time.Time  `json:"reset_at"`
 	ObservedAt    time.Time  `json:"observed_at"`
@@ -81,7 +88,9 @@ type View struct {
 	Budget            int64    `json:"budget_microusd"`
 	Reason            string   `json:"reason"`
 	LocalUsedPercent  *float64 `json:"local_used_percent"`
-	LocalLimitPercent float64  `json:"local_limit_percent"`
+	LocalLimitPercent float64  `json:"local_limit_percent"` // the share in force for this account
+	SharePercent      *float64 `json:"share_percent"`       // this account's own share; null follows the default
+	Limit             int64    `json:"-"`                   // LocalLimitPercent in exact units
 	// Part of LocalUsedPercent that is a token estimate awaiting a snapshot.
 	LocalProvisionalPercent float64 `json:"local_provisional_percent"`
 }
@@ -93,6 +102,7 @@ var periods = []byte("periods")
 var reservations = []byte("reservations")
 var receipts = []byte("receipts")
 var events = []byte("events")
+var settings = []byte("settings")
 
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -104,7 +114,7 @@ func Open(path string) (*Store, error) {
 	}
 	s := &Store{db: db}
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{accounts, periods, reservations, receipts, events} {
+		for _, b := range [][]byte{accounts, periods, reservations, receipts, events, settings} {
 			if _, e := tx.CreateBucketIfNotExists(b); e != nil {
 				return e
 			}
@@ -177,7 +187,83 @@ func appendEvent(tx *bolt.Tx, e Event) error {
 	}
 	return nil
 }
-func Budget(a Account) int64 { return a.Capacity/10000*ShareBPS + (a.Capacity%10000)*ShareBPS/10000 }
+
+// Budget is the given share of a manually calibrated capacity, rounded down.
+func Budget(a Account, share int64) int64 {
+	return a.Capacity/MaxShare*share + a.Capacity%MaxShare*share/MaxShare
+}
+func defaultShare(tx *bolt.Tx) int64 {
+	var share int64
+	if raw := tx.Bucket(settings).Get([]byte("share")); raw == nil || json.Unmarshal(raw, &share) != nil || share < MinShare || share > MaxShare {
+		return DefaultShare
+	}
+	return share
+}
+func shareOf(tx *bolt.Tx, a Account) int64 {
+	if a.Share >= MinShare && a.Share <= MaxShare {
+		return a.Share
+	}
+	return defaultShare(tx)
+}
+
+// DefaultShare returns the share used by accounts that have none of their own.
+func (s *Store) DefaultShare() (int64, error) {
+	var share int64
+	err := s.db.View(func(tx *bolt.Tx) error {
+		share = defaultShare(tx)
+		return nil
+	})
+	return share, err
+}
+
+// SetDefaultShare changes the share of every account that follows the default.
+// Usage already recorded this week is kept and counts against the new share.
+func (s *Store) SetDefaultShare(share int64, now time.Time) error {
+	if share < MinShare || share > MaxShare {
+		return errors.New("share_out_of_range")
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		if defaultShare(tx) == share {
+			return nil
+		}
+		if e := put(tx, settings, "share", share); e != nil {
+			return e
+		}
+		return appendEvent(tx, Event{now, "", "share", "Default weekly share updated; usage was preserved."})
+	})
+}
+
+// Share returns the share in force for one account.
+func (s *Store) Share(id string) (int64, error) {
+	var share int64
+	err := s.db.View(func(tx *bolt.Tx) error {
+		a, e := getAccount(tx, id)
+		if e != nil {
+			return e
+		}
+		share = shareOf(tx, a)
+		return nil
+	})
+	return share, err
+}
+
+// SetShare gives one account its own share; 0 makes it follow the default.
+func (s *Store) SetShare(id string, share int64, now time.Time) error {
+	if share != 0 && (share < MinShare || share > MaxShare) {
+		return errors.New("share_out_of_range")
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		a, e := getAccount(tx, id)
+		if e != nil || a.Share == share {
+			return e
+		}
+		a.Share = share
+		if e = put(tx, accounts, id, a); e != nil {
+			return e
+		}
+		return appendEvent(tx, Event{now, id, "share", "Account weekly share updated; usage was preserved."})
+	})
+}
 
 func (s *Store) Discover(id, label string) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
@@ -270,7 +356,8 @@ func (s *Store) ConfigureAccount(id, label string, capacity int64, paused bool, 
 	})
 }
 
-func reason(a Account, p Period, reserve int64, maxAge time.Duration, now time.Time) string {
+func reason(a Account, p Period, share, reserve int64, maxAge time.Duration, now time.Time) string {
+	budget := Budget(a, share)
 	switch {
 	case p.corrupt:
 		return "ledger_corrupt"
@@ -294,9 +381,9 @@ func reason(a Account, p Period, reserve int64, maxAge time.Duration, now time.T
 		return "usage_unconfirmed"
 	case p.Overrun:
 		return "reservation_overrun"
-	case p.Spent >= Budget(a):
+	case p.Spent >= budget:
 		return "local_budget_exhausted"
-	case reserve <= 0 || p.Spent+p.Held > Budget(a)-reserve:
+	case reserve <= 0 || p.Spent+p.Held > budget-reserve:
 		return "insufficient_reservation_budget"
 	default:
 		return "ready"
@@ -312,7 +399,13 @@ func (s *Store) Views(reserve int64, maxAge time.Duration, now time.Time) ([]Vie
 				return e
 			}
 			p := getPeriod(tx, a.ID, a.Period)
-			out = append(out, View{Account: a, Usage: p, Budget: Budget(a), Reason: reason(a, p, reserve, maxAge, now)})
+			share := shareOf(tx, a)
+			v := View{Account: a, Usage: p, Budget: Budget(a, share), Reason: reason(a, p, share, reserve, maxAge, now), LocalLimitPercent: float64(share) / 1e6, Limit: share}
+			if a.Share == share {
+				own := float64(a.Share) / 1e6
+				v.SharePercent = &own
+			}
+			out = append(out, v)
 			return nil
 		})
 	})
@@ -333,7 +426,7 @@ func (s *Store) Reserve(r Reservation, maxAge time.Duration, maxInflight int, no
 			return e
 		}
 		p := getPeriod(tx, a.ID, a.Period)
-		if why := reason(a, p, r.Amount, maxAge, now); why != "ready" {
+		if why := reason(a, p, shareOf(tx, a), r.Amount, maxAge, now); why != "ready" {
 			return errors.New(why)
 		}
 		active := 0

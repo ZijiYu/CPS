@@ -116,7 +116,7 @@ func finish(t *testing.T, r *Runtime, key, request string) weekly.Period {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		p, reason, err := r.weekly.Read(key, time.Now())
+		p, reason, err := r.weekly.Read(key, ledger.DefaultShare, time.Now())
 		if err == nil && reason != "usage_unconfirmed" {
 			return p
 		}
@@ -162,7 +162,7 @@ func TestGateSamplesOneRequestWindowPerIntervalAndReusesTheSnapshot(t *testing.T
 	if guardFor(r, "a", "three").Terminate {
 		t.Fatal("request after the interval rejected")
 	}
-	p, _, _ = r.weekly.Read(a, time.Now())
+	p, _, _ = r.weekly.Read(a, ledger.DefaultShare, time.Now())
 	if quota.count() != 3 || p.Used != 3_000_000 || p.Provisional != 0 || p.SpanOpen {
 		t.Fatalf("estimate not replaced by the observed delta: %+v, %d reads", p, quota.count())
 	}
@@ -284,7 +284,7 @@ func TestBackgroundPollSettlesAnAttemptNobodyClosed(t *testing.T) {
 	if err := r.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	p, reason, _ := r.weekly.Read(a, time.Now())
+	p, reason, _ := r.weekly.Read(a, ledger.DefaultShare, time.Now())
 	if reason != "ready" || p.Local != 1 || p.Requests != 1 {
 		t.Fatalf("abandoned attempt still holds the account: %+v %s", p, reason)
 	}
@@ -352,7 +352,98 @@ func TestStoredEvidenceAfterRestartOnlyStandsInForAFailedRead(t *testing.T) {
 	if v := guardFor(r, "a", "one"); v.Terminate {
 		t.Fatalf("restart during a rate limit locked the account: %s", v.ResponseBody)
 	}
-	if p, _, _ := r.weekly.Read(keys["a"], time.Now()); p.Pending == "" {
+	if p, _, _ := r.weekly.Read(keys["a"], ledger.DefaultShare, time.Now()); p.Pending == "" {
 		t.Fatal("attempt not opened")
+	}
+}
+
+func manage(t *testing.T, r *Runtime, path string, body any) (int, map[string]any) {
+	t.Helper()
+	req := pluginapi.ManagementRequest{Method: "GET", Path: "/v0/management/plugins/" + ID + "/" + path}
+	if body != nil {
+		req.Method = "POST"
+		req.Body, _ = json.Marshal(body)
+	}
+	reply := r.manage(req)
+	var decoded map[string]any
+	if err := json.Unmarshal(reply.Body, &decoded); err != nil {
+		t.Fatal(err, string(reply.Body))
+	}
+	return reply.StatusCode, decoded
+}
+
+func TestDefaultAndPerAccountShareAreEditableAndEnforced(t *testing.T) {
+	r, quota, keys := percentageRuntime(t)
+	account := func(name string) map[string]any {
+		t.Helper()
+		_, status := manage(t, r, "status", nil)
+		for _, raw := range status["accounts"].([]any) {
+			if a := raw.(map[string]any); a["id"] == keys[name] {
+				return a
+			}
+		}
+		t.Fatal("no account", name)
+		return nil
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, _, err := r.quota(context.Background(), r.creds["auth-"+name], time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, status := manage(t, r, "status", nil); status["share_percent"] != 10.0 || account("a")["local_limit_percent"] != 10.0 || account("a")["share_percent"] != nil {
+		t.Fatalf("wrong initial share: %v %v", status["share_percent"], account("a"))
+	}
+	// The default is editable, and one account can have its own value.
+	if code, reply := manage(t, r, "share", map[string]any{"share_percent": 20}); code != 200 {
+		t.Fatal(code, reply)
+	}
+	if code, reply := manage(t, r, "account", map[string]any{"id": keys["a"], "label": "A", "paused": false, "share_percent": 1}); code != 200 {
+		t.Fatal(code, reply)
+	}
+	if _, status := manage(t, r, "status", nil); status["share_percent"] != 20.0 || account("a")["local_limit_percent"] != 1.0 || account("a")["share_percent"] != 1.0 || account("b")["local_limit_percent"] != 20.0 || account("b")["share_percent"] != nil {
+		t.Fatalf("shares not applied: %v %v %v", status["share_percent"], account("a"), account("b"))
+	}
+	// a stops at its own one point while b follows the default.
+	if picked := r.pick(pickRequest()); picked.AuthID != "auth-a" {
+		t.Fatalf("%+v", picked)
+	}
+	if guardFor(r, "a", "one").Terminate {
+		t.Fatal("request under the share rejected")
+	}
+	quota.set("index-a", 8)
+	if p := finish(t, r, keys["a"], "one"); p.Used != 1_000_000 {
+		t.Fatalf("%+v", p)
+	}
+	if account("a")["reason"] != "local_budget_exhausted" {
+		t.Fatal("account kept serving past its own share", account("a")["reason"])
+	}
+	if v := guardFor(r, "a", "two"); !v.Terminate || v.TerminateScope != "credential" {
+		t.Fatalf("guard ignored the account's share: %+v", v)
+	}
+	if picked := r.pick(pickRequest()); picked.AuthID != "auth-b" {
+		t.Fatalf("did not move to the next account: %+v", picked)
+	}
+	// A settings save without share_percent keeps the share; 0 returns the
+	// account to the default, which reopens it with its usage intact.
+	manage(t, r, "account", map[string]any{"id": keys["a"], "label": "Renamed", "paused": false})
+	if account("a")["share_percent"] != 1.0 || account("a")["label"] != "Renamed" {
+		t.Fatal("saving other settings changed the share", account("a"))
+	}
+	manage(t, r, "account", map[string]any{"id": keys["a"], "label": "Renamed", "paused": false, "share_percent": 0})
+	if a := account("a"); a["share_percent"] != nil || a["local_limit_percent"] != 20.0 || a["reason"] != "ready" || a["local_used_percent"] != 1.0 {
+		t.Fatalf("account did not return to the default: %v", a)
+	}
+	for _, bad := range []any{0, 0.05, 100.5, -3, "ten", nil} {
+		if code, _ := manage(t, r, "share", map[string]any{"share_percent": bad}); code != 400 {
+			t.Fatal("default accepted", bad, code)
+		}
+	}
+	for _, bad := range []any{0.05, 101, -1} {
+		if code, _ := manage(t, r, "account", map[string]any{"id": keys["a"], "label": "A", "share_percent": bad}); code != 400 {
+			t.Fatal("account accepted", bad, code)
+		}
+	}
+	if _, status := manage(t, r, "status", nil); status["share_percent"] != 20.0 || account("a")["label"] != "Renamed" {
+		t.Fatal("a rejected request changed settings")
 	}
 }
