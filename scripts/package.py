@@ -22,7 +22,7 @@ out = root / 'dist' / f'claude-weekly-share_{a.version}_{a.os}_{a.arch}.zip'
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     z.write(lib, lib.name)
     z.write(root / 'dist' / 'cps-install', 'cps-install')
-    for name in ['LICENSE', 'NOTICE', 'THIRD_PARTY_LICENSES.txt', 'README.md',
+    for name in ['LICENSE', 'NOTICE', 'THIRD_PARTY_LICENSES.txt', 'README.md', 'README_EN.md',
                  'configs/example.yaml', 'docs/ARCHITECTURE.md', 'docs/API.md',
                  'docs/CLAUDE-QUOTA.md', 'docs/LEGACY-API-BUDGET.md']:
         z.write(root / name, name)

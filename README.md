@@ -1,44 +1,31 @@
 # CPS — Claude Personal Share
 
-Claude OAuth 周额度插件，可直接加载到 CLIProxyAPI / VibeProxy，提供中文 CPAMC 管理页。
+**为 CLIProxyAPI / VibeProxy 提供 Claude OAuth 周用量估算、账户限额与自动切换。**
 
-**0.1.1 默认使用官方周使用率增量的保守估算。** 累计本地请求采样窗口内的增量，达到 10 个百分点后切换账户；确认官方周重置后恢复。其他人并发、统计延迟和读数精度会造成误差，单次请求可能越过 10%，不是精确的独立份额硬上限。
+**简体中文** · [English](README_EN.md)
 
-## 目标与计量限制
+[![Validate](https://github.com/ZijiYu/CPS/actions/workflows/ci.yml/badge.svg)](https://github.com/ZijiYu/CPS/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.26.10%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-目标是每个 OAuth 席位只让本地代理使用其官方周额度的一个份额，达到后换下一个席位，确认该席位周重置后恢复；其他地方的消耗不能算作本地消耗。
+CPS 复用代理中已有的 Claude OAuth 凭证，为每个账户维护本地周账本。累计估算用量达到上限后，插件切换到下一个可用账户；确认官方周重置后，再恢复该账户的可用份额。中文管理页面内嵌于 CPAMC，无需单独部署前端。
 
-份额默认是 10 个百分点。管理页顶部的「修改默认上限」可以改这个默认值，每个账户的「账户设置」里还可以单独填一个上限，留空则跟随默认值；范围 0.1 至 100。两者都保存在本地账本里，修改不会清空本周已用账目，调低后已用量达到新上限的账户会立即停用。下文的「10 个百分点」均指这个默认值。
+> [!IMPORTANT]
+> 默认上限为官方周额度的 **10 个百分点**，可全局修改或为账户单独设置。用量来自官方周使用率的增量估算；他人并发、统计延迟和读数精度都会影响结果，单次请求也可能越过上限。**这不是精确的独立用量归因，也不保证实际消耗始终低于设定上限。**
 
-Team 当前分 Standard / Premium 席位，Pro 是个人套餐名称。套餐名称及五小时额度倍数不能用于推导固定的周 Token 容量。
+[快速开始](#快速开始) · [管理页面](#管理页面) · [计量方式与边界](#计量方式与边界) · [配置参考](#配置参考) · [开发与验证](#开发与验证)
 
-实际只读检查中，OAuth 提供 `seven_day.utilization` 与 `resets_at`，但 `usage_scopes`、`seven_day_breakdown`、`weekly_scoped_shares` 都为空，无法精确计算本地占该席位官方周额度的比例。详情见 [官方额度的数据边界](docs/CLAUDE-QUOTA.md)。
+## 功能
 
-**Token 数、订阅费、API 价格表、手填金额不再用于计算份额。** 默认 `metering_mode: official_percentage_delta` 直接使用官方读数，因此 Standard、Premium 或其他套餐都按各自的官方周使用率计量，无需填写总容量或手动维护套餐换算系数。
+- **按账户设置上限**：默认 10 个百分点，可设为 0.1–100；支持账户单独覆盖，修改后保留当周已用量。
+- **自动切换与恢复**：达到本地上限或上游额度不可用时选择其他可用账户；恢复份额需要官方新周证据。
+- **中文 CPAMC 管理页**：复用控制台登录，查看本地估算、官方剩余、重置时间与操作记录，支持改名、暂停和 JSON 概览导出。
+- **额度查询限流处理**：按账户限制查询频率并在失败后退避；满足新鲜度和余量条件时复用读数，后续用官方增量校正临时估算。
+- **本地持久化与安装备份**：同一规范化 email 的凭证共用账本；安装器合并配置并备份原文件，旧金额账本单独保留。
 
-精确归因尚不可用。可选 `official_weekly_share` 是严格模式：数据不足就拒绝请求。不要把默认增量估算描述为精确官方计量。
+## 快速开始
 
-## 百分比估算如何工作
-
-1. 选出尚未达到 10 个百分点、上游可用的账户。
-2. 发往模型前同步查询官方周读数，持久化本次请求的起始值；同一账户只允许一个采样窗口。
-3. 请求结束后默认等待 2 秒，再查询官方读数，将 `max(0, 结束读数 - 起始读数)` 加到本地账本。例如从 40% 到 43%，本地估算增加 **3 个百分点**，与账户此前已用的 40% 分开。
-4. 累计达到 10 个百分点后暂停该账户并选择下一个；一次请求可能让 9% 直接变为 11%，会记录实际估算值并停止后续调用。
-5. 空闲时段的全账户增长不计入本地账本。查询失败或采样未完成时保留在途状态，避让该账户；后台取得新鲜结束读数后结算。
-6. 仅旧周到期且官方给出显著向后的新周时间时开启新周期。五小时额度重置或 OAuth 续期不恢复本周份额。
-
-**误差边界：** 他人在采样窗口同时使用，会使本地估算偏高、提前停用。官方统计更新延迟、舍入精度及窗口外迟到的消耗也可能导致漏计；2 秒等待不能证明全部消耗已入账。所以“保守估算”不是数学上的确定上界，也不能保证实际独立消耗绝不超过 10%。插件仅从安装后开始记录，不能追溯此前本地使用量。
-
-## 已实现的功能
-
-- 复用 CPA 已有 Claude OAuth 凭证，规范化 email 的相同凭证共用账本。
-- 后台查询官方周使用率、重置时间和五小时状态。
-- 中文后台、管理密钥鉴权、改名、暂停、概览导出。
-- 百分比账本、请求前后采样、自动切换、周重置恢复；可另选严格模式。
-- 保留旧金额账本，不将历史金额转换成官方百分比。
-- 配置合并安装器、配置备份、真实宿主兼容测试。
-
-## 已验证的宿主
+### 1. 确认宿主与平台
 
 | 环境 | 范围 |
 | --- | --- |
@@ -47,35 +34,35 @@ Team 当前分 Standard / Premium 席位，Pro 是个人套餐名称。套餐名
 | Linux | 支持 amd64 / arm64 构建；CI 在 amd64 测试两个官方宿主 |
 | 暂不支持 | Intel macOS、Windows、CPA Home、多实例共享账本 |
 
-8.0.56 不支持 `TerminateScope=credential`，调度后的复查失败会拒绝当前请求，下次请求重新调度。8.1.7 支持在同一请求尝试下一凭证。两个版本均保留拒绝保护；兼容宿主并不代表已经解决官方额度归因。
+宿主需已有可用的 Claude OAuth 凭证，并启用 Management API。CPS 是运行于宿主中的原生插件。
 
-插件 ID 为 `claude-weekly-share`，动态库不能改名为 `CPS.dylib`。旧 Codex Profile Switcher 已从当前文件树移除，Git 历史保留。
+### 2. 从源码构建
 
-## 构建
-
-需要 Go 1.26.10 或更新版本、C 编译器和 make；开发检查另需 Node.js，原生测试需 Python 3。macOS 使用 Xcode Command Line Tools 的 clang。
+需要 **Go 1.26.10+、C 编译器和 make**。macOS 可使用 Xcode Command Line Tools 提供的 clang。开发检查另需 Node.js，原生宿主测试与打包需 Python 3。
 
 ```bash
 git clone https://github.com/ZijiYu/CPS.git
 cd CPS
-make test check build
+make build
 ```
 
-产物为 macOS 的 `dist/claude-weekly-share.dylib` 或 Linux 的 `.so`，以及安装器 `dist/cps-install`。
+产物为 `dist/claude-weekly-share.dylib`（macOS）或 `dist/claude-weekly-share.so`（Linux），以及安装器 `dist/cps-install`。插件 ID 为 `claude-weekly-share`，请保留动态库名称。
 
-## 安装到 VibeProxy
+> 当前源码版本为 **0.1.2**。仓库中旧的 `v1.0.2` Release 属于此前的 Codex Profile Switcher，不适用于本插件。旧项目已从当前文件树移除，Git 历史保留。
+
+### 3. 安装到 VibeProxy
 
 ```bash
-./dist/cps-install --dry-run
+./dist/cps-install --dry-run --enable
 ./dist/cps-install --enable
 ```
 
 安装器会：
 
-1. 将动态库放入 `~/.cli-proxy-api/plugins/darwin/arm64/`。
+1. 在 Apple Silicon 上，将动态库放入 `~/.cli-proxy-api/plugins/darwin/arm64/`。
 2. 合并持久化的 `~/.cli-proxy-api/config.yaml`，保留已有管理密钥及其他插件设置。
 3. 在 `~/.cli-proxy-api/cps-backups/<时间>/` 备份原配置及原插件；配置备份权限为 0600。
-4. 使用 `metering_mode: official_percentage_delta`。`--enable` 启用估算限额；不加该参数时首次安装保持停用，已有启用状态保留。
+4. 将计量模式设为 `official_percentage_delta`，默认账本目录为配置文件旁的 `cps-data/`。`--enable` 启用估算限额；不加该参数时首次安装保持停用，已有启用状态保留。
 
 安装器不修改 VibeProxy 应用包、OAuth 文件或自动生成的 `merged-config.yaml`，也不自行退出应用。VibeProxy 可自动重载持久化覆盖；如未加载，退出并重新打开。
 
@@ -83,7 +70,7 @@ make test check build
 
 启用前应接受上述估算误差。可以先在临时实例用 `./dist/cps-install --config /path/to/test/config.yaml --enable` 验证页面与请求链路。若主动选择严格模式，因缺少精确归因数据，当前所有 Claude 请求都会被拒绝。
 
-## 手动安装 / 独立 CPA
+### 独立 CLIProxyAPI / 手动安装
 
 停止对应服务，复制当前平台动态库，例如 macOS：
 
@@ -97,15 +84,17 @@ Linux 使用 `plugins/linux/amd64/` 或 `plugins/linux/arm64/` 及 `.so`。把 [
 
 宿主需启用 Management API，沿用现有 CPAMC 管理密钥。旧字段为 `remote-management.secret-key`，v8 为 `management.secret-key`，避免维护冲突字段。
 
+安装前可加 `--dry-run` 预览。`--library /absolute/path/to/claude-weekly-share.so` 可指定动态库；默认从当前工作目录的 `dist/` 读取对应平台文件。安装完成后重新启动服务。
+
 ## 管理页面
 
-启用插件的测试实例可在 CPAMC →「Claude 周份额」打开，或访问：
+启用插件后可在 CPAMC →「Claude 周份额」打开，或访问：
 
 ```text
 http://localhost:8318/v0/resource/plugins/claude-weekly-share/index.html
 ```
 
-独立 CPA 常用端口为 8317，以实际配置为准。0.1.2 移除了插件独立的管理密钥输入框，自动复用同源 VibeProxy／CPAMC 已保存的登录会话；刷新插件页面也会自动连接。
+独立 CPA 常用端口为 `8317`，以实际配置为准。管理页目前为中文。0.1.2 移除了插件独立的管理密钥输入框，自动复用同源 VibeProxy／CPAMC 已保存的登录会话；刷新插件页面也会自动连接。
 
 首次使用请在原控制台登录并勾选「记住密码」，然后从菜单打开本插件。未登录、会话失效或未保存登录时，本页只提供返回原控制台的入口，不要求在插件重复输入密钥。控制台退出登录后，插件会清空页面中的账户数据并断开。
 
@@ -121,20 +110,53 @@ http://localhost:8318/v0/resource/plugins/claude-weekly-share/index.html
 
 官方模式的账户设置只修改名称、暂停状态与本账户周上限，拒绝 `weekly_capacity_usd`。改名、重新登录、页面刷新不产生新额度。
 
+## 计量方式与边界
+
+目标是为每个 OAuth 席位设定本地周使用上限，达到后切换账户，确认官方周重置后恢复。当前官方数据无法精确区分本代理与其他来源的消耗。
+
+份额默认是 10 个百分点。管理页顶部的「修改默认上限」可以改这个默认值，每个账户的「账户设置」里还可以单独填一个上限，留空则跟随默认值；范围 0.1 至 100。两者都保存在本地账本里，修改不会清空本周已用账目，调低后已用量达到新上限的账户会立即停用。
+
+Team 当前分 Standard / Premium 席位，Pro 是个人套餐名称。套餐名称及五小时额度倍数不能用于推导固定的周 Token 容量。
+
+实际只读检查中，OAuth 提供 `seven_day.utilization` 与 `resets_at`，但 `usage_scopes`、`seven_day_breakdown`、`weekly_scoped_shares` 都为空，无法精确计算本地占该席位官方周额度的比例。详情见 [官方额度的数据边界](docs/CLAUDE-QUOTA.md)。
+
+**默认模式无需订阅价格、金额预算或手填总容量。** `official_percentage_delta` 按各账户的官方周使用率增量计量；限流时的临时估算使用本周期已观测的百分比与 Token 权重比例，后续再用官方读数校正，不推导固定周 Token 容量。
+
+精确归因尚不可用。可选 `official_weekly_share` 是严格模式：数据不足就拒绝请求。不要把默认增量估算描述为精确官方计量。
+
+### 默认估算流程
+
+1. 选出尚未达到上限、上游可用的账户，保留宿主账户优先级。
+2. 请求前取得官方周读数并持久化起始值；查询受每账户频率限制，间隔内复用缓存读数。同一账户只允许一个未结算请求窗口。
+3. 请求结束后默认等待 2 秒，再尝试读取，将 `max(0, 结束读数 - 起始读数)` 加到本地账本。例如 **40% → 43%**，本地估算增加 **3 个百分点**，不会计入此前的 40%。
+4. 无法及时取得结束读数时，按本周期已观测的百分比与 Token 权重比例暂估并释放账户。证据不足时暂估可能为 0；下一次有效读数用该段官方增量替换临时估算。
+5. 累计达到上限后停止选用该账户；一次请求可能让 9 个百分点变为 11 个百分点。所有账户都不可用时拒绝请求。
+6. 仅旧周到期且官方给出显著向后的新周时间时开启新周期。五小时额度重置或 OAuth 续期不恢复本周份额。
+
+正常采样不计入空闲时段的增长；存在待校正的暂估区间时，后续读数覆盖整个区间，其中可能包含空闲时间或他人的消耗。**临时估算期间，上限最迟要到下一次成功读数校正后才生效。**
+
+**误差边界：** 他人在采样或校正区间同时使用会使估算偏高；官方统计延迟、舍入及区间外迟到的消耗也可能导致漏计。2 秒等待不能证明全部消耗已入账，「保守估算」不是数学上的确定上界，也不能保证实际独立消耗绝不超过设定上限。插件只记录安装启用后的请求，不能追溯此前本地用量。
+
+### 宿主版本差异
+
+8.0.56 不支持 `TerminateScope=credential`，调度后的复查失败会拒绝当前请求，下次请求重新调度。8.1.7 支持在同一请求尝试下一凭证。两个版本均保留拒绝保护；兼容宿主并不代表已经解决官方额度归因。
+
 ## 配置参考
+
+将 [示例配置](configs/example.yaml) 合并进**持久化** `config.yaml`，不要编辑 `merged-config.yaml`。周上限在管理页设置并保存在本地账本。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `metering_mode` | `official_percentage_delta` | 默认增量估算；`official_weekly_share` 为严格拒绝模式 |
 | `settle_delay` | `2s` | 请求结束后等待再读官方用量，范围 0 至 30 秒；不能保证读数完全更新 |
-| `data_dir` | `plugins/data/claude-weekly-share` | 建议使用绝对路径；运行时不可更改 |
-| `settle_timeout` | `10s` | 采样延迟之后再等官方读数的上限，范围 0 至 5 分钟；等不到就按该请求的 Token 暂估，下次读数时校正 |
+| `data_dir` | `plugins/data/claude-weekly-share` | 建议绝对路径；运行时不可更改。安装器默认使用配置文件旁的 `cps-data/` |
+| `settle_timeout` | `10s` | 采样延迟之后等待读数的上限，范围 0 至 5 分钟；查询闸门无法及时开放时可提前暂估，下次读数校正 |
 | `poll_interval` | `5m` | 官方额度轮询，范围 1 分钟至 1 小时 |
-| `quota_min_interval` | `1m` | 每账户在此间隔内最多查询 2 次（一个请求窗口的前后各一次），范围 10 秒至轮询间隔；查询失败按此间隔倍增退避，上限为轮询间隔，并遵循 `Retry-After` |
-| `max_quota_age` | `15m` | 额度读数有效期，不小于轮询间隔 |
-| `fallback_headroom_percent` | `10` | 查询暂时失败时，仅当有效期内的上一次读数在周额度和五小时额度上都至少剩这么多个百分点，才沿用它继续路由 |
+| `quota_min_interval` | `1m` | 每账户在此间隔内最多查询 2 次（一个请求窗口的前后各一次），范围 10 秒至轮询间隔；查询失败按此间隔倍增退避，上限为轮询间隔，另遵循 `Retry-After`（最长 1 小时） |
+| `max_quota_age` | `15m` | 读数有效期，不小于轮询间隔，最长 24 小时 |
+| `fallback_headroom_percent` | `10` | 查询暂时失败时，仅当上一次读数仍有效、周周期未到期，且周额度与已知五小时额度均至少剩这些百分点，才沿用它继续路由 |
 
-`priority: 100` 是宿主插件顺序，不是份额比例。停用、卸载插件或绕过插件的调用不受其保护。
+`priority: 100` 是宿主插件顺序，不是份额比例。停用、卸载插件或绕过插件的调用不受其保护；关闭管理页面不影响后台运行。
 
 早期金额计量只在显式设置 `metering_mode: calibrated_api_equivalent_estimate` 时使用，不能满足官方 10% 需求。保留它用于历史账本和回归测试，详见 [旧金额计量说明](docs/LEGACY-API-BUDGET.md)。
 
@@ -167,6 +189,10 @@ make package VERSION=0.1.2
 
 已有 Chrome 可设置 `CPS_CHROME` 为其可执行文件路径。Linux 的扩展名改为 `.so`。
 
-商店索引为 `https://raw.githubusercontent.com/ZijiYu/CPS/main/registry.json`；只有发布附带平台 ZIP 与 `checksums.txt` 的 Release 后，商店安装才可用。
+商店索引为 [`registry.json`](https://raw.githubusercontent.com/ZijiYu/CPS/main/registry.json)；只有发布附带本插件平台 ZIP 与 `checksums.txt` 的 Release 后，商店安装才可用。旧 `v1.0.2` Release 不提供这些产物。
 
-更多：[管理 API](docs/API.md) · [架构](docs/ARCHITECTURE.md) · [官方额度限制](docs/CLAUDE-QUOTA.md)。MIT，见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
+## 文档与许可
+
+[管理 API](docs/API.md) · [架构与状态机](docs/ARCHITECTURE.md) · [官方额度限制](docs/CLAUDE-QUOTA.md) · [旧金额计量](docs/LEGACY-API-BUDGET.md) · [问题反馈](https://github.com/ZijiYu/CPS/issues)
+
+MIT License，见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [第三方许可](THIRD_PARTY_LICENSES.txt)。本项目是独立插件，与 Anthropic 或 VibeProxy 维护者无隶属关系。
