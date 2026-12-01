@@ -36,6 +36,10 @@
     $('account-form').reset();
     $('share-form').reset();
     $('edit-share').hidden = true;
+    $('tally').hidden = true;
+    $('live').hidden = true;
+    $('share-value').textContent = '—';
+    $('share-value').value = '';
     message('');
   }
   const labels = {official_share_attribution_unavailable:'官方份额无法独立计量',ready:'预算可用',paused:'已暂停',budget_not_configured:'待设置预算',quota_unknown:'等待额度证据',quota_stale:'额度证据过期',awaiting_weekly_reset:'等待周重置确认',provider_weekly_exhausted:'账户周额度耗尽',provider_five_hour_exhausted:'五小时额度耗尽',usage_unconfirmed:'用量待确认',reservation_overrun:'单次预占不足',local_budget_exhausted:'个人周预算用尽',insufficient_reservation_budget:'剩余不足预占',weekly_reset_unconfirmed:'周周期变化待确认',oauth_reauthentication_required:'需要重新登录',quota_endpoint_rate_limited:'额度查询被限流',quota_network_error:'额度查询网络错误',quota_endpoint_unavailable:'额度查询暂不可用',quota_read_failed:'额度查询读取失败',quota_snapshot_rejected:'额度读数被拒绝',credential_unavailable:'凭证不可用'};
@@ -58,36 +62,79 @@
     if(key!==consoleKey()){requireConsole();throw new ConsoleSessionError();}
     return data;
   }
-  function metric(label,value) {const d=node('div');d.append(node('span','metric-label',label),node('div','metric-value',value));return d;}
+  // Status colour groups: green serves, red is exhausted or broken, grey is waiting on someone.
+  const exhausted = new Set(['local_budget_exhausted','provider_weekly_exhausted','provider_five_hour_exhausted','reservation_overrun','insufficient_reservation_budget']);
+  const waiting = new Set(['paused','usage_unconfirmed','quota_unknown','awaiting_weekly_reset','weekly_reset_unconfirmed','budget_not_configured']);
+  const tone = reason => reason==='ready'?'ok':waiting.has(reason)?'idle':'bad';
+  const compact = n => Number(n || 0).toLocaleString('en-US',{notation:'compact',maximumFractionDigits:1});
+  let tipCount = 0;
+  function tip(text) {
+    const wrap=node('span','tip');const id='tip-'+(++tipCount);
+    const button=node('button','tip-button','?');button.type='button';button.setAttribute('aria-label','计量说明');button.setAttribute('aria-describedby',id);
+    button.addEventListener('keydown',e=>{if(e.key==='Escape')button.blur();});
+    const bubble=node('span','tip-bubble',text);bubble.id=id;bubble.setAttribute('role','tooltip');
+    wrap.append(button,bubble);return wrap;
+  }
+  // value: [main, of] renders "main / of" with the limit set quieter; a string renders as is.
+  function metric(label,value,help) {
+    const d=node('div','metric');const head=node('div','metric-label');head.append(node('span','',label));if(help)head.append(tip(help));
+    const v=node('div','metric-value');if(Array.isArray(value)){v.append(document.createTextNode(value[0]+' '),node('span','of','/ '+value[1]));}else v.textContent=value;
+    d.append(head,v);return d;
+  }
+  function bar(parts,bad) {
+    const b=node('div','bar'+(bad?' bad':''));b.setAttribute('aria-hidden','true');
+    for(const [cls,pct] of parts){const s=node('span',cls);s.style.width=Math.max(0,Math.min(100,pct))+'%';b.append(s);}
+    return b;
+  }
   function render() {
     const data=snapshot;const list=data.accounts || [];
     const percentage=data.metering==='official_percentage_delta';const official=percentage||data.metering==='official_weekly_share';
     const share=pct(defaultShare());const custom=list.filter(a=>a.share_percent!=null).length;const customNote=custom?'（'+custom+' 个账户单独设置）':'';
     $('share-value').textContent=share;$('share-value').value=share;$('edit-share').hidden=false;
-    $('hero-text').textContent=(official?'本地采样估算达到 ':'本地 API 等价成本达到校准容量的 ')+share+'% 后切换，确认周重置后自动恢复。'+(custom?'单独设置上限的账户按各自的值。':'');
+    $('hero-text').textContent=(official?'本地采样增量达到上限即切换账户':'本地 API 等价成本达到校准容量的份额即切换')+'，确认周重置后恢复'+(custom?'；'+custom+' 个账户单独设置上限':'');
     $('metering-title').textContent=percentage?'官方周使用率增量 · 保守估算':official?'官方周份额模式 · 尚缺独立归因数据':'旧版 API 等价金额估算';
     $('metering-description').textContent=percentage?'累计本地请求前后官方周使用率的增量，达到账户上限（默认 '+share+' 个百分点）后切换。其他人并发会计入采样窗口；统计延迟和读数精度可能遗漏迟到用量，单次请求可能越过上限。这不是精确独立份额。':official?'当前 OAuth 数据只提供席位整体周使用率，无法精确区分本地与他人的消耗。严格模式会暂停 Claude 请求。':'此模式按手动校准的金额计量，不代表 Claude 官方订阅周额度的 '+share+'%。';
     $('share-caption').textContent=(official?'官方周额度的默认目标上限':'旧版校准容量的默认个人上限');
+    $('mode-label').textContent=percentage?'官方增量估算':official?'官方份额 · 严格模式':'旧版金额估算';
     $('version').textContent='v'+data.version;
-    const ready=list.filter(a=>a.reason==='ready').length;
+    const ready=list.filter(a=>a.reason==='ready').length;const spent=list.filter(a=>exhausted.has(a.reason)).length;const other=list.length-ready-spent;
+    $('tally-ready').textContent=ready;$('tally-exhausted').textContent=spent;$('tally-other').textContent=other;$('tally-other-item').hidden=other===0;$('tally').hidden=false;$('live').hidden=false;
     $('summary').textContent=list.length+' 个账户 · '+ready+' 个预算可用 · '+new Date(data.generated_at).toLocaleString();
-    const root=$('accounts');root.replaceChildren();
-    if(!list.length)root.append(node('p','muted','尚未发现可识别的 Claude OAuth 账户。请检查 Claude 连接、账户 email 字段和后台额度查询状态。'));
+    const root=$('accounts');root.replaceChildren();tipCount=0;
+    if(!list.length)root.append(node('p','empty-state','尚未发现可识别的 Claude OAuth 账户。请检查 Claude 连接、账户 email 字段和后台额度查询状态。'));
     for(const a of list){
-      const card=node('article','account');const top=node('div','account-top');const title=node('div');title.append(node('h3','',a.label),node('p','muted','账户 '+a.id));
-      top.append(title,node('span','status'+(a.reason==='ready'?'':' blocked'),labels[a.reason]||a.reason));card.append(top);
-      const grid=node('div','account-metrics');const estimated=a.local_used_percent==null?'等待额度证据':Number(a.local_used_percent).toLocaleString(undefined,{maximumFractionDigits:6})+'%';const own=official?metric(percentage?'本地采样增量估算 / 周上限':'本地官方周份额 / 目标上限',percentage?estimated+' / '+pct(limitOf(a))+'%':'无法归因 / '+pct(limitOf(a))+'%'):metric('本地 API 等价已用 / 个人周预算',usd(a.usage.spent_microusd)+' / '+usd(a.budget_microusd));
-      const meter=node('div','meter');meter.setAttribute('role','meter');meter.setAttribute('aria-label','个人预算使用，估算口径');meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax',String(a.budget_microusd));meter.setAttribute('aria-valuenow',String(a.usage.spent_microusd));
-      const used=node('span','meter-used'),held=node('span','meter-held');const budget=a.budget_microusd||1;used.style.width=Math.min(100,a.usage.spent_microusd/budget*100)+'%';held.style.width=Math.max(0,Math.min(100-a.usage.spent_microusd/budget*100,a.usage.reserved_microusd/budget*100))+'%';meter.append(used,held);if(!official)own.append(meter,node('p','muted','在途预占 '+usd(a.usage.reserved_microusd)+' · 按本地请求计量'));else if(percentage){used.style.width=Math.min(100,Number(a.local_used_percent||0)/limitOf(a)*100)+'%';held.style.width='0%';meter.setAttribute('aria-valuemax',String(limitOf(a)));meter.setAttribute('aria-valuenow',String(a.local_used_percent||0));meter.setAttribute('aria-label','官方周使用率增量估算');own.append(meter,node('p','muted','每个查询间隔采样一个请求窗口，其余请求先按 Token 估算，下次读数时以官方增量校正。'));if(Number(a.local_provisional_percent)>0)own.append(node('p','muted','其中 '+Number(a.local_provisional_percent).toLocaleString(undefined,{maximumFractionDigits:6})+'% 为待官方读数校正的 Token 估算。'));if(a.reason==='ready'&&a.last_error)own.append(node('p','muted',(labels[a.last_error]||a.last_error)+'，沿用 '+new Date(a.observed_at).toLocaleTimeString()+' 的读数。'));}else own.append(node('p','muted','上游未提供本代理独立消耗，不能由全账户百分比推算。'));
-      if(a.share_percent!=null)own.append(node('p','muted','本账户单独设置了上限，默认值为 '+share+'%。'));
-      const hasQuota=a.period&&new Date(a.observed_at).getFullYear()>2000;
-      grid.append(own,metric('全账户周剩余',hasQuota?Math.max(0,100-a.provider_used_percent).toFixed(1)+'%':'未确认'),metric('账户周重置时间',a.period?new Date(a.reset_at).toLocaleString():'未确认'));card.append(grid);
-      const foot=node('div','account-foot');foot.append(node('span','token-line','本周 '+num(a.usage.requests)+' 次 · 新输入 '+num(a.usage.input_tokens)+' · 输出 '+num(a.usage.output_tokens)+' · 缓存读 '+num(a.usage.cache_read_tokens)+' · 缓存写 '+num(a.usage.cache_write_tokens)));
-      const button=node('button','',official?'账户设置':'设置预算');button.type='button';button.addEventListener('click',()=>edit(a));foot.append(button);card.append(foot);root.append(card);
+      const card=node('article','account');const t=tone(a.reason);const blocked=t==='bad';
+      const head=node('header','account-head');const status=node('span','status '+t);const dot=node('i','dot');dot.setAttribute('aria-hidden','true');status.append(dot,document.createTextNode(labels[a.reason]||a.reason));
+      const title=node('div');title.append(node('h3','',a.label),node('p','account-id','账户 '+a.id));head.append(status,title);card.append(head);
+      const notes=[];let own;
+      if(!official){
+        const budget=a.budget_microusd||1;const usedPct=a.usage.spent_microusd/budget*100;
+        own=metric('本地 API 等价已用 / 个人周预算',[usd(a.usage.spent_microusd),usd(a.budget_microusd)]);
+        own.append(bar([['fill',usedPct],['held',Math.min(100-usedPct,a.usage.reserved_microusd/budget*100)]],blocked||usedPct>=100));
+        notes.push('在途预占 '+usd(a.usage.reserved_microusd)+' · 按本地请求计量');
+      }else if(percentage){
+        const used=Number(a.local_used_percent||0);
+        own=metric('采样增量 / 上限',[a.local_used_percent==null?'等待额度证据':Number(a.local_used_percent).toLocaleString(undefined,{maximumFractionDigits:6})+'%',pct(limitOf(a))+'%'],'每个查询间隔采样一个请求窗口，其余请求先按 Token 估算，下次读数时以官方增量校正。');
+        own.append(bar([['fill',used/limitOf(a)*100]],blocked||used>=limitOf(a)));
+        if(Number(a.local_provisional_percent)>0)notes.push('其中 '+Number(a.local_provisional_percent).toLocaleString(undefined,{maximumFractionDigits:6})+'% 为待官方读数校正的 Token 估算');
+        if(a.reason==='ready'&&a.last_error)notes.push((labels[a.last_error]||a.last_error)+'，沿用 '+new Date(a.observed_at).toLocaleTimeString()+' 的读数');
+      }else{
+        own=metric('本地官方周份额 / 目标上限',['无法归因',pct(limitOf(a))+'%'],'上游未提供本代理独立消耗，不能由全账户百分比推算。');
+        own.append(bar([],true));
+      }
+      if(a.share_percent!=null)notes.push('单独设置上限 · 默认 '+share+'%');
+      const hasQuota=a.period&&new Date(a.observed_at).getFullYear()>2000;const left=hasQuota?Math.max(0,100-a.provider_used_percent):null;
+      const remain=metric('全账户周剩余',hasQuota?left.toFixed(1)+'%':'未确认');remain.append(bar(hasQuota?[['fill',left]]:[],hasQuota&&left<10));
+      const reset=node('div','metric-row');reset.append(node('span','metric-label','账户周重置'),node('span','metric-value small',a.period?new Date(a.reset_at).toLocaleString():'未确认'));
+      card.append(own,remain,reset);
+      if(notes.length){const n=node('div','notes');for(const text of notes)n.append(node('p','',text));card.append(n);}
+      const foot=node('footer','account-foot');const tokens=node('span','token-line',num(a.usage.requests)+'次 · 入'+compact(a.usage.input_tokens)+' · 出'+compact(a.usage.output_tokens)+' · 缓存'+compact(a.usage.cache_read_tokens)+'/'+compact(a.usage.cache_write_tokens));
+      tokens.title='本周 '+num(a.usage.requests)+' 次 · 新输入 '+num(a.usage.input_tokens)+' · 输出 '+num(a.usage.output_tokens)+' · 缓存读 '+num(a.usage.cache_read_tokens)+' · 缓存写 '+num(a.usage.cache_write_tokens);
+      const button=node('button','ghost',official?'账户设置':'设置预算');button.type='button';button.addEventListener('click',()=>edit(a));foot.append(tokens,button);card.append(foot);root.append(card);
     }
     const settings=official?[['计量模式',percentage?'官方百分比增量估算':'官方周份额（严格）'],['周上限','默认 '+share+' 个百分点'+customNote],['每账户并发','1（采样窗口隔离）'],['结束后采样延迟',data.config.settle_delay||'2s'],['等待读数上限',data.config.settle_timeout||'10s'],['额度检查间隔',data.config.poll_interval],['每账户查询最小间隔',data.config.quota_min_interval||'1m'],['沿用旧读数所需余量',(data.config.fallback_headroom_percent??10)+' 个百分点'],['证据有效期',data.config.max_quota_age]]:[['份额比例','默认为校准周容量的 '+share+'%'+customNote],['单次请求预占',usd(data.config.request_reserve_usd*1e6)],['每账户并发上限',data.config.max_inflight_per_account],['额度检查间隔',data.config.poll_interval],['证据有效期',data.config.max_quota_age],['已配置价格规则',Object.keys(data.config.prices||{}).length]];
     const dl=$('settings');dl.replaceChildren();for(const [label,value] of settings){dl.append(node('dt','',label),node('dd','',String(value)));}
-    const events=$('events');events.replaceChildren();for(const e of (data.events||[]).slice(0,8)){const li=node('li','',eventLabels[e.kind]||e.message);const time=node('time','',new Date(e.at).toLocaleString());li.append(time);events.append(li);}if(!events.children.length)events.append(node('li','muted','暂无操作记录'));
+    const events=$('events');events.replaceChildren();for(const e of (data.events||[]).slice(0,8)){const li=node('li','',eventLabels[e.kind]||e.message);const time=node('time','',new Date(e.at).toLocaleString());time.dateTime=e.at;li.append(time);events.append(li);}if(!events.children.length){const li=node('li','empty');li.append(node('span','','暂无操作记录'));events.append(li);}
     $('login').hidden=true;$('dashboard').hidden=false;
     if(data.roster_error)message('账户列表暂时不可读取：'+data.roster_error,true);
   }

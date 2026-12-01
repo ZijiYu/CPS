@@ -69,12 +69,16 @@ const assert=require('node:assert/strict');
     await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'账户设置',exact:true}).first().click();await page.screenshot({path:path.join(out,'mobile.png'),fullPage:true});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.getByRole('button',{name:'取消',exact:true}).click();await host.evaluate(()=>localStorage.removeItem('isLoggedIn'));await page.locator('#login:not([hidden])').waitFor();state.metering='official_percentage_delta';state.accounts.forEach((a,i)=>{a.local_used_percent=[3.2,10.6,0.9][i];a.reason=i===1?'local_budget_exhausted':'ready';});
     await page.setViewportSize({width:1280,height:900});await setSession();await page.locator('#dashboard:not([hidden])').waitFor();await page.getByText('3.2% / 10%',{exact:true}).waitFor();assert.ok(!(await page.locator('#accounts').innerText()).includes('$'));
+    // Hero tally, collapsed metering note and the per-metric help tooltip.
+    assert.equal(await page.locator('#tally-ready').innerText(),'2');assert.equal(await page.locator('#tally-exhausted').innerText(),'1');assert.ok(await page.locator('#tally-other-item').isHidden());assert.ok(await page.locator('#live').isVisible());
+    assert.equal(await page.locator('details.notice').getAttribute('open'),null);assert.ok(await page.locator('#metering-description').isHidden());
+    await page.locator('.tip-button').first().focus();await page.locator('.tip-bubble').first().waitFor({state:'visible'});await page.keyboard.press('Escape');await page.locator('.tip-bubble').first().waitFor({state:'hidden'});
     // The default share is editable, and one account can take its own value or return to the default.
     assert.equal(await page.locator('#share-value').innerText(),'10');const before=writes;
     await page.getByRole('button',{name:'修改默认上限'}).click();assert.equal(await page.locator('#default-share').inputValue(),'10');await page.locator('#default-share').fill('20');await page.getByRole('button',{name:'保存',exact:true}).click();await page.locator('#share-dialog').waitFor({state:'hidden'});
     await page.getByText('3.2% / 20%',{exact:true}).waitFor();assert.equal(await page.locator('#share-value').innerText(),'20');
     await page.getByRole('button',{name:'账户设置',exact:true}).first().click();assert.equal(await page.locator('#share').inputValue(),'');await page.locator('#share').fill('12.5');await page.getByRole('button',{name:'保存设置'}).click();await page.locator('#account-dialog').waitFor({state:'hidden'});
-    await page.getByText('3.2% / 12.5%',{exact:true}).waitFor();await page.getByText('0.9% / 20%',{exact:true}).waitFor();await page.getByText('本账户单独设置了上限',{exact:false}).waitFor();
+    await page.getByText('3.2% / 12.5%',{exact:true}).waitFor();await page.getByText('0.9% / 20%',{exact:true}).waitFor();await page.getByText('单独设置上限 · 默认 20%',{exact:true}).waitFor();
     await page.screenshot({path:path.join(out,'desktop.png'),fullPage:true});
     await page.getByRole('button',{name:'账户设置',exact:true}).first().click();assert.equal(await page.locator('#share').inputValue(),'12.5');await page.locator('#share').fill('');await page.getByRole('button',{name:'保存设置'}).click();await page.locator('#account-dialog').waitFor({state:'hidden'});
     await page.getByText('3.2% / 20%',{exact:true}).waitFor();assert.equal(writes,before+3);
@@ -85,6 +89,6 @@ const assert=require('node:assert/strict');
     await host.evaluate(()=>localStorage.removeItem('isLoggedIn'));await page.locator('#login:not([hidden])').waitFor();
     await host.frameLocator('iframe').locator('#login:not([hidden])').waitFor();
     await host.evaluate(()=>{localStorage.setItem('isLoggedIn','true');localStorage.setItem('cli-proxy-auth','enc::v2::invalid');});await page.waitForTimeout(100);assert.ok(await page.locator('#login').isVisible());
-    assert.deepEqual(errors,[]);console.log('PASS: console-session reuse, reload, iframe, logout, invalid/wrong-server sessions, no password field or extra key storage, account settings, editable default and per-account share, safe labels, mobile layout');
+    assert.deepEqual(errors,[]);console.log('PASS: console-session reuse, reload, iframe, logout, invalid/wrong-server sessions, no password field or extra key storage, account settings, editable default and per-account share, hero tally, collapsed note, help tooltip, safe labels, mobile layout');
   } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1;});
