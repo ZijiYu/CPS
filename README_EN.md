@@ -10,8 +10,6 @@
 
 CPS reuses the Claude OAuth credentials already configured in your proxy and maintains a local weekly ledger for each account. When estimated usage reaches an account's limit, the plugin selects another available account. The allowance becomes available again after a confirmed official weekly reset. Its Chinese dashboard runs inside CPAMC, with no separate frontend deployment.
 
-![CPS dashboard: default weekly limit, the account in use, and each account's usage this week](docs/assets/dashboard.png)
-
 > [!IMPORTANT]
 > The default limit is **10 percentage points** of the account's official weekly allowance, adjustable globally or per account. Usage is estimated from changes in official weekly utilization. Concurrent use elsewhere, reporting delays, and rounding affect the result, and a single request can exceed the threshold. **This does not provide exact attribution of local usage or guarantee that actual consumption stays below the configured limit.**
 
@@ -21,6 +19,12 @@ CPS reuses the Claude OAuth credentials already configured in your proxy and mai
 - **Automatic rotation and recovery:** move to the next account at the limit; restore it after a confirmed official weekly reset.
 - **Account in use and manual switching:** the dashboard highlights the serving account; choose one by hand or return to the automatic order.
 - **Dashboard in CPAMC:** reuses the console login (interface in Chinese).
+
+## Sample
+
+![Sample CPS dashboard: default weekly limit, the account in use, and each account's usage this week](docs/assets/dashboard.png)
+
+Sample data: account A has reached its limit, B is in use with a request running, and C has its own 15% limit and can be chosen with **「切换到此账户」** (Switch to this account).
 
 ## Quick start
 
