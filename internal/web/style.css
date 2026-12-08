@@ -126,6 +126,11 @@ main { max-width: 1120px; margin: 0 auto; padding: 36px 24px 24px; }
 #share-value[value=""] { color: var(--faint); }
 #share-value[value=""] + .unit { display: none; }
 .panel-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.active-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+.active-line b { font-weight: 650; color: var(--ink); }
+.active-line b.none { color: var(--red-text); }
+.link-button { padding: 0; border: none; background: none; border-radius: 0; font-size: 12px; font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) and (pointer: fine) { .link-button:hover { color: var(--ink); } }
 .tally {
   display: flex; flex-wrap: wrap; gap: 18px; margin-top: 14px; padding-top: 14px;
   border-top: 1px solid var(--line); font-size: 12px; color: var(--muted);
@@ -187,6 +192,18 @@ main { max-width: 1120px; margin: 0 auto; padding: 36px 24px 24px; }
 }
 @media (hover: hover) and (pointer: fine) { .account:hover { border-color: var(--line-strong); } }
 .account-head { display: grid; gap: 10px; min-width: 0; }
+.head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.tag {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 9999px;
+  border: 1px solid var(--line-strong); font-size: 11px; font-weight: 600; color: var(--ink); white-space: nowrap;
+}
+.tag.live { border-color: var(--green-line); background: var(--green-bg); color: var(--green-text); }
+.tag.busy { border-color: rgba(245, 158, 11, .35); background: rgba(245, 158, 11, .08); color: #fcd34d; }
+.secondary.small { flex: none; padding: 5px 11px; font-size: 12px; }
+/* The account new requests go to. */
+.account.active { border-color: rgba(16, 185, 129, .45); background: linear-gradient(180deg, rgba(16, 185, 129, .06), var(--surface) 45%); }
+@media (hover: hover) and (pointer: fine) { .account.active:hover { border-color: rgba(16, 185, 129, .65); } }
 .status {
   justify-self: start; display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px;
   border-radius: 9999px; border: 1px solid var(--line-strong); background: rgba(255, 255, 255, .03);
@@ -320,6 +337,7 @@ body > footer { max-width: 1120px; margin: 0 auto; padding: 8px 24px 32px; font-
 @media (pointer: coarse) {
   button, .button, .text-link { min-height: 44px; }
   .tip-button { min-height: 0; width: 22px; height: 22px; }
+  .link-button { min-height: 32px; }
   dialog input:not([type=checkbox]) { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {

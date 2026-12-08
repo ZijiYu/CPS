@@ -93,6 +93,14 @@ type View struct {
 	Limit             int64    `json:"-"`                   // LocalLimitPercent in exact units
 	// Part of LocalUsedPercent that is a token estimate awaiting a snapshot.
 	LocalProvisionalPercent float64 `json:"local_provisional_percent"`
+	// Routing, filled in by the plugin: position in the order accounts are
+	// used, whether this is the account in use, whether a request is running
+	// on it, whether it was chosen by hand, and when it was last picked.
+	Order      int        `json:"order"`
+	Active     bool       `json:"active"`
+	InFlight   bool       `json:"in_flight"`
+	Pinned     bool       `json:"pinned"`
+	LastUsedAt *time.Time `json:"last_used_at"`
 }
 
 type Store struct{ db *bolt.DB }
@@ -230,6 +238,43 @@ func (s *Store) SetDefaultShare(share int64, now time.Time) error {
 			return e
 		}
 		return appendEvent(tx, Event{now, "", "share", "Default weekly share updated; usage was preserved."})
+	})
+}
+
+// Pinned returns the account chosen by hand, or "" when routing is automatic.
+func (s *Store) Pinned() (string, error) {
+	var id string
+	err := s.db.View(func(tx *bolt.Tx) error {
+		if raw := tx.Bucket(settings).Get([]byte("pinned")); raw != nil {
+			_ = json.Unmarshal(raw, &id)
+		}
+		return nil
+	})
+	return id, err
+}
+
+// SetPinned makes one known account the preferred one; "" restores the
+// automatic order.
+func (s *Store) SetPinned(id string, now time.Time) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		var current string
+		if raw := tx.Bucket(settings).Get([]byte("pinned")); raw != nil {
+			_ = json.Unmarshal(raw, &current)
+		}
+		if current == id {
+			return nil
+		}
+		message := "Routing returned to the automatic order."
+		if id != "" {
+			if _, e := getAccount(tx, id); e != nil {
+				return e
+			}
+			message = "Account chosen by hand for new requests."
+		}
+		if e := put(tx, settings, "pinned", id); e != nil {
+			return e
+		}
+		return appendEvent(tx, Event{now, id, "pin", message})
 	})
 }
 

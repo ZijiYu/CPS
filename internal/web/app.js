@@ -38,6 +38,7 @@
     $('edit-share').hidden = true;
     $('tally').hidden = true;
     $('live').hidden = true;
+    $('active-line').hidden = true;
     $('share-value').textContent = '—';
     $('share-value').value = '';
     message('');
@@ -81,6 +82,12 @@
     const v=node('div','metric-value');if(Array.isArray(value)){v.append(document.createTextNode(value[0]+' '),node('span','of','/ '+value[1]));}else v.textContent=value;
     d.append(head,v);return d;
   }
+  function tag(cls,text,live) {const t=node('span','tag '+cls);if(live){const d=node('i','live-dot');d.setAttribute('aria-hidden','true');t.append(d);}t.append(document.createTextNode(text));return t;}
+  // Manual switching: pin an account for new requests, or return to the automatic order.
+  async function pin(id,label) {
+    try{await api('pin',{id});message(id?'已切换到 '+label+'，下一个请求起生效。新账号的第一个请求需要重新建立提示缓存。':'已恢复自动顺序：按顺位使用第一个可用账户。');await load();}
+    catch(error){message(error.message,true);}
+  }
   function bar(parts,bad) {
     const b=node('div','bar'+(bad?' bad':''));b.setAttribute('aria-hidden','true');
     for(const [cls,pct] of parts){const s=node('span',cls);s.style.width=Math.max(0,Math.min(100,pct))+'%';b.append(s);}
@@ -100,12 +107,23 @@
     const ready=list.filter(a=>a.reason==='ready').length;const spent=list.filter(a=>exhausted.has(a.reason)).length;const other=list.length-ready-spent;
     $('tally-ready').textContent=ready;$('tally-exhausted').textContent=spent;$('tally-other').textContent=other;$('tally-other-item').hidden=other===0;$('tally').hidden=false;$('live').hidden=false;
     $('summary').textContent=list.length+' 个账户 · '+ready+' 个预算可用 · '+new Date(data.generated_at).toLocaleString();
+    const current=list.find(a=>a.active);
+    $('active-name').textContent=current?current.label:'暂无可用账户';$('active-name').classList.toggle('none',!current);
+    $('active-pin').hidden=!(current&&current.pinned);$('active-auto').hidden=!data.pinned_id;$('active-line').hidden=false;
     const root=$('accounts');root.replaceChildren();tipCount=0;
     if(!list.length)root.append(node('p','empty-state','尚未发现可识别的 Claude OAuth 账户。请检查 Claude 连接、账户 email 字段和后台额度查询状态。'));
     for(const a of list){
-      const card=node('article','account');const t=tone(a.reason);const blocked=t==='bad';
-      const head=node('header','account-head');const status=node('span','status '+t);const dot=node('i','dot');dot.setAttribute('aria-hidden','true');status.append(dot,document.createTextNode(labels[a.reason]||a.reason));
-      const title=node('div');title.append(node('h3','',a.label),node('p','account-id','账户 '+a.id));head.append(status,title);card.append(head);
+      const card=node('article','account'+(a.active?' active':''));const t=tone(a.reason);const blocked=t==='bad';
+      const head=node('header','account-head');const row=node('div','head-row');const tags=node('div','tags');const status=node('span','status '+t);const dot=node('i','dot');dot.setAttribute('aria-hidden','true');status.append(dot,document.createTextNode(labels[a.reason]||a.reason));
+      // "In use" already says the account can serve, and "running" already says usage is being confirmed.
+      if(!(a.active&&a.reason==='ready')&&!(a.in_flight&&a.reason==='usage_unconfirmed'))tags.append(status);
+      if(a.active)tags.append(tag('live','当前使用',true));
+      if(a.pinned)tags.append(tag('pin',a.active?'手动固定':'已固定 · 暂不可用'));
+      if(a.in_flight)tags.append(tag('busy','请求中'));
+      row.append(tags);
+      if(a.pinned){const b=node('button','secondary small','恢复自动');b.type='button';b.addEventListener('click',()=>pin('',''));row.append(b);}
+      else if(!a.active&&(a.reason==='ready'||a.in_flight)){const b=node('button','secondary small','切换到此账户');b.type='button';b.setAttribute('aria-label','切换到 '+a.label);b.addEventListener('click',()=>pin(a.id,a.label));row.append(b);}
+      const title=node('div');title.append(node('h3','',a.label),node('p','account-id',(a.order?'第 '+a.order+' 顺位 · ':'')+'账户 '+a.id));head.append(row,title);card.append(head);
       const notes=[];let own;
       if(!official){
         const budget=a.budget_microusd||1;const usedPct=a.usage.spent_microusd/budget*100;
@@ -146,6 +164,7 @@
   window.addEventListener('focus',load);
   $('capacity').addEventListener('input',preview);
   $('share').addEventListener('input',preview);
+  $('active-auto').addEventListener('click',()=>pin('',''));
   $('edit-share').addEventListener('click',()=>{if(!snapshot)return;$('share-message').textContent='';$('default-share').value=defaultShare();$('share-dialog').showModal();});
   $('cancel-share').addEventListener('click',()=>$('share-dialog').close());
   $('share-form').addEventListener('submit',async e=>{e.preventDefault();const button=$('save-share');button.disabled=true;try{await api('share',{share_percent:Number($('default-share').value)});$('share-dialog').close();message('默认周上限已保存，本周已用账目保持不变。');await load();}catch(error){$('share-message').textContent=error.message;}finally{button.disabled=false;}});

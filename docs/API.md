@@ -12,7 +12,9 @@ Authorization: Bearer <CPA_MANAGEMENT_KEY>
 
 ## GET status
 
-默认 `metering: official_percentage_delta`。每个账户的 `local_used_percent` 是采样窗口增量累计估算，`local_limit_percent` 是该账户当前生效的周上限，`share_percent` 是该账户单独设置的上限（跟随默认值时为 null），`reason` 表示可用、待结算或达到上限。顶层 `share_percent` 是默认上限，初始为 10。`official_share_supported: false` 表示缺少精确独立官方归因，不代表估算功能停用。顶部 `local_share_used_percent` 不汇总多个账户，保持 null。
+默认 `metering: official_percentage_delta`。每个账户的 `local_used_percent` 是采样窗口增量累计估算，`local_limit_percent` 是该账户当前生效的周上限，`share_percent` 是该账户单独设置的上限（跟随默认值时为 null），`reason` 表示可用、待结算或达到上限。顶层 `share_percent` 是默认上限，初始为 10。
+
+账户按使用顺位排列：`order` 是顺位（最近一次选号时的主机优先级与凭证 ID 顺序；尚未选号时按凭证 ID），`active` 标出当前使用的账户（手动固定且可用的账户优先，其次是最近一次选中且仍可用或正在处理请求的账户，否则为下一个请求会选中的账户），`in_flight` 表示该账户正有请求在处理，`pinned` 表示该账户被手动固定，`last_used_at` 是本进程最近一次选中它的时间。顶层 `pinned_id` 是手动固定的账户，自动顺序时为空字符串。`official_share_supported: false` 表示缺少精确独立官方归因，不代表估算功能停用。顶部 `local_share_used_percent` 不汇总多个账户，保持 null。
 
 可选严格模式 `metering: official_weekly_share` 时，账户原因是 `official_share_attribution_unavailable`，本地使用比例为 null。两种非金额模式的 `budget_microusd: 0` 均不能被当成官方容量。旧金额字段只用于历史兼容。
 
@@ -41,6 +43,16 @@ Authorization: Bearer <CPA_MANAGEMENT_KEY>
 容量必须为 0 至 1,000,000；0 表示未配置可用预算。名称最多 80 字符。此操作保留当周已用和预占，写入一条审计事件。容量与暂停值为完整替换，调用方应发送当前所需的全部字段。
 
 没有清空当周计数或提前恢复已用份额的接口。
+
+## POST pin
+
+手动指定新请求使用的账户：
+
+```json
+{ "id": "从 status.accounts[].id 取得的稳定账户摘要" }
+```
+
+传空字符串恢复自动顺序。未知账户返回 404，缺少 `id` 返回 400。固定的账户不可用（暂停、用尽、证据过期等）时，选号回落到自动顺序，固定设置保留，账户恢复可用后重新优先使用它。正在处理的请求不受影响，切换从下一个请求起生效；不同账户之间不共享提示缓存，切换后的第一个请求会重新建立缓存。
 
 ## POST share
 

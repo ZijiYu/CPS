@@ -5,7 +5,6 @@ import (
 	"github.com/ZijiYu/CPS/internal/ledger"
 	"github.com/ZijiYu/CPS/internal/weekly"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
-	"sort"
 	"time"
 )
 
@@ -29,6 +28,7 @@ func (r *Runtime) percentageViews(views []ledger.View, cfg Config) {
 			v.LocalProvisionalPercent = float64(p.Provisional) / 1e6
 		}
 		v.Reason = reason
+		v.InFlight = p.Pending != ""
 		v.Usage.Requests = p.Requests
 		v.Usage.Input = p.Input
 		v.Usage.Output = p.Output
@@ -64,20 +64,8 @@ func (r *Runtime) pickPercentage(req pluginapi.SchedulerPickRequest) pluginapi.S
 	for _, v := range views {
 		ready[v.ID] = v.Reason == "ready"
 	}
-	candidates := append([]pluginapi.SchedulerAuthCandidate(nil), req.Candidates...)
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].Priority != candidates[j].Priority {
-			return candidates[i].Priority > candidates[j].Priority
-		}
-		return candidates[i].ID < candidates[j].ID
-	})
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, candidate := range candidates {
-		c, ok := r.creds[candidate.ID]
-		if ok && !c.Entry.Disabled && !c.Entry.Unavailable && ready[c.Key] {
-			return pluginapi.SchedulerPickResponse{Handled: true, AuthID: candidate.ID}
-		}
+	if id := r.choose(sortCandidates(req.Candidates), func(c credential) bool { return ready[c.Key] }); id != "" {
+		return pluginapi.SchedulerPickResponse{Handled: true, AuthID: id}
 	}
 	return deny
 }

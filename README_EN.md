@@ -19,6 +19,7 @@ CPS reuses the Claude OAuth credentials already configured in your proxy and mai
 
 - **Per-account limits:** a default of 10 percentage points, adjustable from 0.1 to 100, with optional account overrides. Changes preserve usage already recorded for the week.
 - **Automatic rotation and recovery:** select another available account when the local limit is reached or upstream quota is unavailable. Restoring the weekly allowance requires official evidence of a new period.
+- **Account in use and manual switching:** the dashboard highlights the account serving requests and shows each account's place in the order and any running request. You can choose an account by hand or return to the automatic order.
 - **Chinese CPAMC dashboard:** reuse the console's login to view local estimates, official remaining quota, reset times, and activity. Rename or pause accounts and export a JSON overview.
 - **Quota rate-limit handling:** throttle reads per account and back off after failures. Reuse sufficiently fresh snapshots with enough headroom, then reconcile provisional estimates when new official readings arrive.
 - **Local persistence and installation backups:** credentials with the same normalized email share a ledger. The installer merges configuration and backs up existing files; legacy monetary ledgers remain separate.
@@ -110,6 +111,8 @@ The dashboard displays local estimates separately from official account-wide usa
 | Official weekly remaining quota | Derived from utilization of the entire seat, including use elsewhere |
 
 Use **「修改默认上限」** (Change default limit) for accounts without an override. In **「账户设置」** (Account settings), set an individual limit or leave it blank to follow the default. Limits range from 0.1 to 100 percentage points and are stored in the local ledger. Changes preserve recorded weekly usage. Lowering the limit immediately makes an account unavailable if its recorded usage has already reached it. Renaming an account, signing in again, or refreshing the page does not grant more allowance. Official metering modes reject the legacy `weekly_capacity_usd` setting.
+
+Accounts are used in order: higher host priority first, then credential ID. The first available account receives new requests until it reaches its limit. The dashboard highlights the account **「当前使用」** (in use) and shows each account's position and any **「请求中」** (running) request. **「切换到此账户」** (Switch to this account) chooses an account by hand and **「恢复自动」** (Restore automatic) returns to the automatic order. If the chosen account cannot serve, routing falls back automatically and prefers it again once it recovers. A switch applies from the next request. It does not lose Claude Code's conversation context, but accounts do not share the prompt cache, so the first request on the new account rebuilds it.
 
 The plugin reads the **current v2 saved CPAMC session on the same origin**. It has no separate key-entry field and does not store another copy of the key. If you are signed out, the session has expired, or Remember password was not enabled, return to the host console and sign in. Signing out of the console clears the plugin's account view and disconnects it. Obsolete or disabled login records are not restored. The host still validates the management key for backend API calls.
 

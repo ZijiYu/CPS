@@ -34,12 +34,16 @@ type Runtime struct {
 	pollMu        sync.Mutex
 	gateMu        sync.Mutex
 	gates         map[string]*quotaGate
+	routeMu       sync.Mutex
+	routeOrder    []string             // account keys in the order the last pick ranked them
+	lastPick      string               // account key of the last pick
+	pickedAt      map[string]time.Time // last pick per account key
 	quotaReader   func(context.Context, string, string) (quotaDoc, error)
 	lastPollError string
 }
 
 func New(host HostCall) *Runtime {
-	return &Runtime{host: host, creds: map[string]credential{}, wake: make(chan struct{}, 1), gates: map[string]*quotaGate{}, quotaReader: fetchQuota}
+	return &Runtime{host: host, creds: map[string]credential{}, wake: make(chan struct{}, 1), gates: map[string]*quotaGate{}, pickedAt: map[string]time.Time{}, quotaReader: fetchQuota}
 }
 func (r *Runtime) Close() {
 	r.mu.Lock()
@@ -310,13 +314,7 @@ func (r *Runtime) pick(req pluginapi.SchedulerPickRequest) pluginapi.SchedulerPi
 		ready[v.ID] = v.Reason == "ready"
 		period[v.ID] = v.Period
 	}
-	candidates := append([]pluginapi.SchedulerAuthCandidate(nil), req.Candidates...)
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].Priority != candidates[j].Priority {
-			return candidates[i].Priority > candidates[j].Priority
-		}
-		return candidates[i].ID < candidates[j].ID
-	})
+	candidates := sortCandidates(req.Candidates)
 	pending, _ := r.store.Pending("")
 	count := map[string]int{}
 	for _, p := range pending {
@@ -324,15 +322,139 @@ func (r *Runtime) pick(req pluginapi.SchedulerPickRequest) pluginapi.SchedulerPi
 			count[p.AccountID]++
 		}
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, candidate := range candidates {
-		c, ok := r.creds[candidate.ID]
-		if ok && !c.Entry.Disabled && !c.Entry.Unavailable && ready[c.Key] && count[c.Key] < cfg.MaxInflightPerAccount {
-			return pluginapi.SchedulerPickResponse{Handled: true, AuthID: candidate.ID}
-		}
+	if id := r.choose(candidates, func(c credential) bool { return ready[c.Key] && count[c.Key] < cfg.MaxInflightPerAccount }); id != "" {
+		return pluginapi.SchedulerPickResponse{Handled: true, AuthID: id}
 	}
 	return deny
+}
+
+// sortCandidates ranks candidates the way accounts are used: host priority,
+// then credential ID.
+func sortCandidates(in []pluginapi.SchedulerAuthCandidate) []pluginapi.SchedulerAuthCandidate {
+	out := append([]pluginapi.SchedulerAuthCandidate(nil), in...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority > out[j].Priority
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// choose returns the credential for a new request: the account chosen by
+// hand if it can serve, otherwise the first that can in the automatic order.
+// It remembers the ranking and the pick for the dashboard.
+func (r *Runtime) choose(ranked []pluginapi.SchedulerAuthCandidate, serves func(credential) bool) string {
+	pinned, _ := r.store.Pinned()
+	r.mu.RLock()
+	var order []string
+	seen := map[string]bool{}
+	first, preferred := "", ""
+	var firstKey, preferredKey string
+	for _, candidate := range ranked {
+		c, ok := r.creds[candidate.ID]
+		if !ok {
+			continue
+		}
+		if !seen[c.Key] {
+			seen[c.Key] = true
+			order = append(order, c.Key)
+		}
+		if c.Entry.Disabled || c.Entry.Unavailable || !serves(c) {
+			continue
+		}
+		if first == "" {
+			first, firstKey = candidate.ID, c.Key
+		}
+		if preferred == "" && pinned != "" && c.Key == pinned {
+			preferred, preferredKey = candidate.ID, c.Key
+		}
+	}
+	r.mu.RUnlock()
+	if preferred != "" {
+		first, firstKey = preferred, preferredKey
+	}
+	r.routeMu.Lock()
+	r.routeOrder = order
+	if first != "" {
+		r.lastPick = firstKey
+		r.pickedAt[firstKey] = time.Now()
+	}
+	r.routeMu.Unlock()
+	return first
+}
+
+// routing marks each view with its place in the order, the account in use,
+// a running request and a hand-chosen account. The account in use is the one
+// last picked while it can still serve or is serving; otherwise the one the
+// next request would get.
+func (r *Runtime) routing(views []ledger.View, pinned string, legacy bool) {
+	r.routeMu.Lock()
+	order := append([]string(nil), r.routeOrder...)
+	last := r.lastPick
+	picked := make(map[string]time.Time, len(r.pickedAt))
+	for k, v := range r.pickedAt {
+		picked[k] = v
+	}
+	r.routeMu.Unlock()
+	// Accounts the last pick did not rank follow by their lowest credential
+	// ID, the tie-break a pick would use.
+	r.mu.RLock()
+	firstID := map[string]string{}
+	usable := map[string]bool{}
+	for id, c := range r.creds {
+		if prev, ok := firstID[c.Key]; !ok || id < prev {
+			firstID[c.Key] = id
+		}
+		usable[c.Key] = usable[c.Key] || (!c.Entry.Disabled && !c.Entry.Unavailable)
+	}
+	r.mu.RUnlock()
+	rank := map[string]int{}
+	for i, key := range order {
+		rank[key] = i
+	}
+	sort.SliceStable(views, func(i, j int) bool {
+		ri, iok := rank[views[i].ID]
+		rj, jok := rank[views[j].ID]
+		switch {
+		case iok && jok:
+			return ri < rj
+		case iok != jok:
+			return iok
+		}
+		return firstID[views[i].ID] < firstID[views[j].ID]
+	})
+	serves := func(v ledger.View) bool { return v.Reason == "ready" && usable[v.ID] }
+	held, lastAt, first := -1, -1, -1
+	for i := range views {
+		v := &views[i]
+		v.Order = i + 1
+		v.Pinned = v.ID == pinned
+		if legacy {
+			v.InFlight = v.Usage.Held > 0
+		}
+		if t, ok := picked[v.ID]; ok {
+			at := t.UTC()
+			v.LastUsedAt = &at
+		}
+		switch {
+		case v.Pinned && serves(*v):
+			held = i
+		case v.ID == last && (serves(*v) || v.InFlight):
+			lastAt = i
+		}
+		if first < 0 && serves(*v) {
+			first = i
+		}
+	}
+	// A hand-chosen account that can serve wins; then the account last picked
+	// while it is still serving; then whichever the next request would get.
+	for _, i := range []int{held, lastAt, first} {
+		if i >= 0 {
+			views[i].Active = true
+			break
+		}
+	}
 }
 func meta(m map[string]any, k string) string { v, _ := m[k].(string); return v }
 func reservationID(request, selection, auth string) string {
@@ -512,6 +634,8 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 		if cfg.MeteringMode == OfficialPercentageDelta {
 			r.percentageViews(views, cfg)
 		}
+		pinned, _ := r.store.Pinned()
+		r.routing(views, pinned, cfg.MeteringMode == LegacyAPIBudget)
 		r.mu.RLock()
 		pollError := r.lastPollError
 		rosterCount := len(r.creds)
@@ -520,7 +644,7 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 		if e != nil {
 			return jsonResponse(503, map[string]string{"error": "ledger_read_failed"})
 		}
-		return jsonResponse(200, map[string]any{"version": Version, "share_percent": float64(share) / 1e6, "metering": cfg.MeteringMode, "official_share_supported": false, "local_share_used_percent": nil, "config": cfg, "accounts": views, "events": events, "roster_error": pollError, "roster_handles": rosterCount, "generated_at": time.Now().UTC()})
+		return jsonResponse(200, map[string]any{"version": Version, "share_percent": float64(share) / 1e6, "pinned_id": pinned, "metering": cfg.MeteringMode, "official_share_supported": false, "local_share_used_percent": nil, "config": cfg, "accounts": views, "events": events, "roster_error": pollError, "roster_handles": rosterCount, "generated_at": time.Now().UTC()})
 	case "account":
 		if req.Method != "POST" {
 			break
@@ -577,6 +701,26 @@ func (r *Runtime) manage(req pluginapi.ManagementRequest) pluginapi.ManagementRe
 			if e := r.store.SetShare(body.ID, share, time.Now()); e != nil {
 				return jsonResponse(400, map[string]string{"error": e.Error()})
 			}
+		}
+		return jsonResponse(200, map[string]bool{"ok": true})
+	case "pin":
+		if req.Method != "POST" {
+			break
+		}
+		if len(req.Body) > 8192 {
+			return jsonResponse(413, map[string]string{"error": "body_too_large"})
+		}
+		var body struct {
+			ID *string `json:"id"`
+		}
+		if json.Unmarshal(req.Body, &body) != nil || body.ID == nil {
+			return jsonResponse(400, map[string]string{"error": "id_required"})
+		}
+		if e := r.store.SetPinned(*body.ID, time.Now()); e != nil {
+			if e.Error() == "account_not_found" {
+				return jsonResponse(404, map[string]string{"error": e.Error()})
+			}
+			return jsonResponse(400, map[string]string{"error": e.Error()})
 		}
 		return jsonResponse(200, map[string]bool{"ok": true})
 	case "share":

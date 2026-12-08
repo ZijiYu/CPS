@@ -447,3 +447,80 @@ func TestDefaultAndPerAccountShareAreEditableAndEnforced(t *testing.T) {
 		t.Fatal("a rejected request changed settings")
 	}
 }
+
+func TestHandChosenAccountRoutesNewRequestsAndFallsBack(t *testing.T) {
+	r, _, keys := percentageRuntime(t)
+	for _, name := range []string{"a", "b"} {
+		if _, _, err := r.quota(context.Background(), r.creds["auth-"+name], time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accounts := func() (map[string]map[string]any, string) {
+		t.Helper()
+		_, status := manage(t, r, "status", nil)
+		out := map[string]map[string]any{}
+		for i, raw := range status["accounts"].([]any) {
+			a := raw.(map[string]any)
+			if a["order"] != float64(i+1) {
+				t.Fatal("accounts not listed in order", a["order"], i)
+			}
+			out[a["id"].(string)] = a
+		}
+		pinned, _ := status["pinned_id"].(string)
+		return out, pinned
+	}
+	id := func(name string) string { return keys[name] }
+	// Automatic: a comes first and is the account in use, before any request.
+	got, pinned := accounts()
+	if pinned != "" || got[id("a")]["active"] != true || got[id("b")]["active"] != false || got[id("a")]["order"] != 1.0 {
+		t.Fatalf("wrong automatic state: %v %q", got, pinned)
+	}
+	if r.pick(pickRequest()).AuthID != "auth-a" {
+		t.Fatal("automatic order changed")
+	}
+	if got, _ = accounts(); got[id("a")]["last_used_at"] == nil || got[id("b")]["last_used_at"] != nil {
+		t.Fatal("last pick not reported", got)
+	}
+	// Chosen by hand: new requests go to b, which becomes the account in use.
+	if code, reply := manage(t, r, "pin", map[string]any{"id": keys["b"]}); code != 200 {
+		t.Fatal(code, reply)
+	}
+	got, pinned = accounts()
+	if pinned != keys["b"] || got[id("b")]["active"] != true || got[id("b")]["pinned"] != true || got[id("a")]["active"] != false {
+		t.Fatalf("pin not shown: %v", got)
+	}
+	if r.pick(pickRequest()).AuthID != "auth-b" {
+		t.Fatal("pin ignored by routing")
+	}
+	// A running request is shown on its account.
+	if guardFor(r, "b", "one").Terminate {
+		t.Fatal("request on the chosen account rejected")
+	}
+	if got, _ = accounts(); got[id("b")]["in_flight"] != true || got[id("a")]["in_flight"] != false {
+		t.Fatal("running request not shown", got)
+	}
+	finish(t, r, keys["b"], "one")
+	// When the chosen account cannot serve, routing falls back without losing the choice.
+	manage(t, r, "account", map[string]any{"id": keys["b"], "label": "B", "paused": true})
+	if r.pick(pickRequest()).AuthID != "auth-a" {
+		t.Fatal("no fallback from a paused chosen account")
+	}
+	got, pinned = accounts()
+	if pinned != keys["b"] || got[id("a")]["active"] != true || got[id("b")]["active"] != false {
+		t.Fatalf("fallback not shown: %v", got)
+	}
+	// Back to automatic.
+	manage(t, r, "account", map[string]any{"id": keys["b"], "label": "B", "paused": false})
+	if code, _ := manage(t, r, "pin", map[string]any{"id": ""}); code != 200 {
+		t.Fatal(code)
+	}
+	if _, pinned = accounts(); pinned != "" || r.pick(pickRequest()).AuthID != "auth-a" {
+		t.Fatal("automatic order not restored", pinned)
+	}
+	if code, _ := manage(t, r, "pin", map[string]any{"id": "nobody"}); code != 404 {
+		t.Fatal("unknown account accepted", code)
+	}
+	if code, _ := manage(t, r, "pin", map[string]any{}); code != 400 {
+		t.Fatal("missing id accepted", code)
+	}
+}

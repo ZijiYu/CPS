@@ -37,7 +37,10 @@ const assert=require('node:assert/strict');
     const req=route.request();reads++;if(req.headers().authorization!=='Bearer fixture-key'){await route.fulfill({status:401,json:{error:'unauthorized'}});return;}
     if(req.url().endsWith('/share')){const body=req.postDataJSON();assert.ok(body.share_percent>=0.1&&body.share_percent<=100);state.share_percent=body.share_percent;state.accounts.forEach(a=>{if(a.share_percent==null)a.local_limit_percent=body.share_percent;});writes++;await route.fulfill({json:{ok:true}});return;}
     if(req.url().endsWith('/account')){const body=req.postDataJSON();const a=state.accounts.find(x=>x.id===body.id);a.label=body.label;assert.equal(typeof body.share_percent,'number');a.share_percent=body.share_percent||null;a.local_limit_percent=body.share_percent||state.share_percent;if(body.weekly_capacity_usd!==undefined){a.capacity_microusd=Math.round(body.weekly_capacity_usd*1e6);a.budget_microusd=Math.floor(a.capacity_microusd*.1);}else assert.notEqual(state.metering,'calibrated_api_equivalent_estimate');a.paused=body.paused;a.reason=state.metering==='official_weekly_share'?'official_share_attribution_unavailable':a.paused?'paused':'ready';writes++;await route.fulfill({json:{ok:true}});return;}
+    if(req.url().endsWith('/pin')){const body=req.postDataJSON();assert.equal(typeof body.id,'string');state.pinned_id=body.id;writes++;await route.fulfill({json:{ok:true}});return;}
     if(req.url().endsWith('/refresh')){await route.fulfill({status:202,json:{status:'queued'}});return;}
+    // Routing as the plugin reports it: the hand-chosen account if it can serve, else the first ready one.
+    state.accounts.forEach((a,i)=>{a.order=i+1;a.pinned=!!state.pinned_id&&a.id===state.pinned_id;});const chosen=state.accounts.find(a=>a.pinned&&a.reason==='ready')||state.accounts.find(a=>a.reason==='ready');state.accounts.forEach(a=>{a.active=a===chosen;});
     await route.fulfill({json:state});
   });
   try{
@@ -82,6 +85,12 @@ const assert=require('node:assert/strict');
     await page.screenshot({path:path.join(out,'desktop.png'),fullPage:true});
     await page.getByRole('button',{name:'账户设置',exact:true}).first().click();assert.equal(await page.locator('#share').inputValue(),'12.5');await page.locator('#share').fill('');await page.getByRole('button',{name:'保存设置'}).click();await page.locator('#account-dialog').waitFor({state:'hidden'});
     await page.getByText('3.2% / 20%',{exact:true}).waitFor();assert.equal(writes,before+3);
+    // The account in use is highlighted, and can be switched by hand and back.
+    assert.equal(await page.locator('.account.active').count(),1);assert.equal(await page.locator('.account.active h3').innerText(),'账户 A');assert.equal(await page.locator('#active-name').innerText(),'账户 A');assert.ok(await page.locator('#active-auto').isHidden());
+    assert.equal(await page.getByRole('button',{name:'切换到 账户 B'}).count(),0);await page.getByText('第 1 顺位',{exact:false}).first().waitFor();
+    await page.getByRole('button',{name:'切换到 账户 C'}).click();await page.locator('#active-name',{hasText:'账户 C'}).waitFor();
+    assert.equal(await page.locator('.account.active h3').innerText(),'账户 C');assert.ok(await page.locator('#active-pin').isVisible());assert.equal(state.pinned_id,state.accounts[2].id);
+    await page.locator('#active-auto').click();await page.locator('#active-name',{hasText:'账户 A'}).waitFor();assert.equal(state.pinned_id,'');assert.equal(writes,before+5);
     await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'账户设置',exact:true}).first().click();assert.ok(await page.locator('#capacity-fields').isHidden());await page.screenshot({path:path.join(out,'mobile.png'),fullPage:true});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.getByRole('button',{name:'取消',exact:true}).click();
     await host.evaluate((src)=>{const f=document.createElement('iframe');f.src=src;document.body.append(f);},originPath+'index.html');
@@ -89,6 +98,6 @@ const assert=require('node:assert/strict');
     await host.evaluate(()=>localStorage.removeItem('isLoggedIn'));await page.locator('#login:not([hidden])').waitFor();
     await host.frameLocator('iframe').locator('#login:not([hidden])').waitFor();
     await host.evaluate(()=>{localStorage.setItem('isLoggedIn','true');localStorage.setItem('cli-proxy-auth','enc::v2::invalid');});await page.waitForTimeout(100);assert.ok(await page.locator('#login').isVisible());
-    assert.deepEqual(errors,[]);console.log('PASS: console-session reuse, reload, iframe, logout, invalid/wrong-server sessions, no password field or extra key storage, account settings, editable default and per-account share, hero tally, collapsed note, help tooltip, safe labels, mobile layout');
+    assert.deepEqual(errors,[]);console.log('PASS: console-session reuse, reload, iframe, logout, invalid/wrong-server sessions, no password field or extra key storage, account settings, editable default and per-account share, hero tally, collapsed note, help tooltip, in-use highlight and manual switch, safe labels, mobile layout');
   } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -14,7 +14,7 @@
       <div class="panel-top"><span class="panel-label">默认周上限</span><span id="live" class="live" hidden><i class="live-dot" aria-hidden="true"></i>本地独立账本</span></div>
       <strong class="figure"><data id="share-value" value="">—</data><span class="unit">%</span></strong>
       <span id="share-caption" class="panel-meta">官方周额度的默认目标上限</span>
-      <div id="tally" class="tally" hidden><span><i class="swatch ok" aria-hidden="true"></i>可用 <b id="tally-ready">0</b></span><span><i class="swatch bad" aria-hidden="true"></i>用尽 <b id="tally-exhausted">0</b></span><span id="tally-other-item" hidden><i class="swatch idle" aria-hidden="true"></i>其他 <b id="tally-other">0</b></span></div>
+      <p id="active-line" class="active-line" hidden><span class="active-label">当前使用</span><b id="active-name"></b><span id="active-pin" class="tag" hidden>手动固定</span><button id="active-auto" class="link-button" type="button" hidden>恢复自动</button></p><div id="tally" class="tally" hidden><span><i class="swatch ok" aria-hidden="true"></i>可用 <b id="tally-ready">0</b></span><span><i class="swatch bad" aria-hidden="true"></i>用尽 <b id="tally-exhausted">0</b></span><span id="tally-other-item" hidden><i class="swatch idle" aria-hidden="true"></i>其他 <b id="tally-other">0</b></span></div>
     </div>
   </section>
   <details class="notice"><summary><span id="metering-title">官方周使用率增量 · 保守估算</span><span class="notice-toggle" aria-hidden="true">计量说明</span></summary><p id="metering-description">按本地请求前后官方周使用率的增量累计，达到上限后切换。并发他人用量、统计延迟和读数精度会造成误差，单次请求可能越过上限。</p></details>

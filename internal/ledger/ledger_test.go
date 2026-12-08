@@ -265,3 +265,36 @@ func TestShareHasAStoredDefaultAndPerAccountOverride(t *testing.T) {
 		t.Fatal("account share not persisted", share)
 	}
 }
+
+func TestPinnedAccountIsStoredAndValidated(t *testing.T) {
+	s, now := fixture(t)
+	if id, _ := s.Pinned(); id != "" {
+		t.Fatal("pinned before anything was chosen", id)
+	}
+	if e := s.SetPinned("missing", now); e == nil || e.Error() != "account_not_found" {
+		t.Fatal("unknown account accepted", e)
+	}
+	if e := s.SetPinned("a", now); e != nil {
+		t.Fatal(e)
+	}
+	events, _ := s.Events()
+	if id, _ := s.Pinned(); id != "a" || len(events) == 0 || events[0].Kind != "pin" {
+		t.Fatal("pin not stored or not recorded", id, events)
+	}
+	path := s.db.Path()
+	s.Close()
+	s2, e := Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s2.Close()
+	if id, _ := s2.Pinned(); id != "a" {
+		t.Fatal("pin not persisted", id)
+	}
+	if e := s2.SetPinned("", now); e != nil {
+		t.Fatal(e)
+	}
+	if id, _ := s2.Pinned(); id != "" {
+		t.Fatal("pin not cleared", id)
+	}
+}
