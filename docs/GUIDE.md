@@ -71,6 +71,8 @@ Linux 使用 `plugins/linux/amd64/` 或 `plugins/linux/arm64/` 及 `.so`。把 [
 
 ## 管理页面
 
+![CPS 管理页面](assets/dashboard.png)
+
 启用插件后可在 CPAMC →「Claude 周份额」打开，或访问：
 
 ```text

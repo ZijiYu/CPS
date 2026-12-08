@@ -77,6 +77,8 @@ Reuse the existing CPAMC management key: older hosts use `remote-management.secr
 
 ## Dashboard
 
+![CPS dashboard](assets/dashboard.png)
+
 Sign in to the VibeProxy / CPAMC console with **Remember password** enabled, then open **「Claude 周份额」** (Claude Weekly Share) from its menu. You can also visit this URL on the same origin where you signed in:
 
 ```text
